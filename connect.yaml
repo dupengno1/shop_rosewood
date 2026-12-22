@@ -1,4 +1,4 @@
-# Four existing Merchant Center registrations; no service or generated API client.
+# Five registered Merchant Center customizations; no service or generated API client.
 deployAs:
   - name: rosewood-oms
     applicationType: merchant-center-custom-application
@@ -48,6 +48,22 @@ deployAs:
           description: Existing Merchant Center registration value
           required: true
           default: "rosewood-pim"
+  - name: rosewood-sales
+    applicationType: merchant-center-custom-application
+    configuration:
+      standardConfiguration:
+        - key: CLOUD_IDENTIFIER
+          description: Existing Merchant Center cloud identifier
+          required: true
+          default: "gcp-au"
+        - key: CUSTOM_APPLICATION_ID
+          description: Existing Merchant Center registration value
+          required: true
+          default: "cmxyd5rks000101z271t665n3"
+        - key: ENTRY_POINT_URI_PATH
+          description: Existing Merchant Center registration value
+          required: true
+          default: "rosewood-sales-dashboard"
   - name: rosewood-operations-view
     applicationType: merchant-center-custom-view
     configuration:

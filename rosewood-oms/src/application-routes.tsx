@@ -21,6 +21,7 @@ import InventoryPanel from './inventory-panel';
 import QualityWorkbench from './quality-workbench';
 import WmsWorkflows from './wms-workflows';
 import ProductOperationsWorkbench from './product-operations';
+import SalesDashboardPanel from './sales-dashboard-panel';
 import type {QualityScan} from './quality-scan';
 import {NativeLink, Notice, Section} from './shared';
 import {
@@ -31,8 +32,18 @@ import {
   type ApplicationModule, type OrderListRow, type ProductListRow, type VerifiedInventoryLink,
 } from './list-queries';
 
-const titles = {oms: 'OMS · Order Fulfilment Management', wms: 'WMS · Warehouse & Inventory Management', pim: 'PIM · Product Information Management'};
-const searches = {oms: 'Order number or ID (exact match)', wms: 'SKU (exact match)', pim: 'Product key, ID or SKU (exact match)'};
+const titles = {
+  oms: 'OMS · Order Fulfilment Management',
+  wms: 'WMS · Warehouse & Inventory Management',
+  pim: 'PIM · Product Information Management',
+  sales: 'Sales Dashboard',
+};
+const searches = {
+  oms: 'Order number or ID (exact match)',
+  wms: 'SKU (exact match)',
+  pim: 'Product key, ID or SKU (exact match)',
+  sales: 'Order number or ID (exact match)',
+};
 type ListRow = OrderListRow | ProductListRow | Inventory;
 
 function orderAmount(price?: OrderListRow['totalPrice']): string {
@@ -183,7 +194,7 @@ function VerifiedProductInventoryLinks({sku, project}: {sku: string; project: st
     <Text.Detail>No native product variant was found for this SKU. Inventory can exist independently of a product.</Text.Detail>}</React.Fragment>;
 }
 
-function ApplicationWorkspace({module, project, canManage}: {module: ApplicationModule; project: string; canManage: boolean}) {
+function ApplicationWorkspace({module, project, canManage,canEditPrices,canPublish}: {module: ApplicationModule; project: string; canManage: boolean;canEditPrices:boolean;canPublish:boolean}) {
   const location = useLocation(), history = useHistory();
   const [qualitySnapshot,setQualitySnapshot]=useState<QualityScan>({checked:0,rows:[],complete:false,limited:false});
   const query = readHashState(location);
@@ -201,6 +212,7 @@ function ApplicationWorkspace({module, project, canManage}: {module: Application
     next.set(module === 'wms' ? 'sku' : 'record', value);
     history.push(hashLocation(location.pathname, next));
   }
+  if(module==='sales')return <SalesDashboardPanel/>;
   if(module==='wms'&&wmsView==='products')return <Spacings.Stack scale="l">{wmsTabs}<ProductOperationsWorkbench project={project}/></Spacings.Stack>;
   if(module==='wms'&&(wmsView==='transfer'||wmsView==='count'))return <Spacings.Stack scale="l">{wmsTabs}<WmsWorkflows key={wmsView} canManage={canManage} mode={wmsView}/></Spacings.Stack>;
   if (!selected) return <Spacings.Stack scale="l">{wmsTabs}{module==='pim'&&<Spacings.Inline>
@@ -215,7 +227,7 @@ function ApplicationWorkspace({module, project, canManage}: {module: Application
     <Spacings.Inline><SecondaryButton label="Back to List" onClick={back}/></Spacings.Inline>
     {!valid ? <ContentNotification type="error">The resource identifier is invalid. Return to the list and select it again.</ContentNotification> : module === 'oms' ?
       <OrderPanel key={selected} id={selected} canManage={canManage} nativeUrl={nativeEntityUrl(project, 'orders', selected, window.location.origin)}/> : module === 'pim' ?
-      <ProductPanel key={selected} id={selected} canManage={canManage} nativeUrl={nativeEntityUrl(project, 'products', selected, window.location.origin)} mode="pim"/> :
+      <ProductPanel key={selected} id={selected} canManage={canManage} canEditPrices={canEditPrices} canPublish={canPublish} nativeUrl={nativeEntityUrl(project, 'products', selected, window.location.origin)} mode="pim"/> :
       <Section title={`SKU · ${selected}`}>
         <VerifiedProductInventoryLinks sku={selected} project={project}/>
         <InventoryPanel key={selected} sku={selected} canManage={canManage}/>
@@ -228,17 +240,19 @@ export default function ApplicationRoutes() {
     project: context.project?.key,
     entryPoint: context.environment.entryPointUriPath || '',
   }));
-  const permissions = entryPointUriPathToPermissionKeys(entryPoint || 'unknown-application');
+  const permissions = entryPointUriPathToPermissionKeys(entryPoint || 'unknown-application',['price-editing','publishing']);
   const canView = useIsAuthorized({demandedPermissions: [permissions.View]});
   const canManage = useIsAuthorized({demandedPermissions: [permissions.Manage]});
+  const canEditPrices = useIsAuthorized({demandedPermissions: [permissions.ManagePriceEditing]});
+  const canPublish = useIsAuthorized({demandedPermissions: [permissions.ManagePublishing]});
   const module = applicationModule(entryPoint);
   return <React.Fragment><InfoMainPage title={module ? titles[module] : 'Operations'}
     subtitle={project ? `Project: ${project} · Live commercetools data, using your Merchant Center permissions.` : undefined}>
     <Spacings.Stack scale="l">
-      {!module || !project ? <ContentNotification type="error">The application or project context is unavailable. Reopen OMS or WMS from the Merchant Center menu.</ContentNotification> :
+      {!module || !project ? <ContentNotification type="error">The application or project context is unavailable. Reopen OMS, WMS or Sales Dashboard from the Merchant Center menu.</ContentNotification> :
         !canView ? <ContentNotification type="error">Your team does not have View permission for this application. Contact your Merchant Center administrator.</ContentNotification> : <React.Fragment>
-          {!canManage && <ContentNotification type="info">Read-only access. Saving requires View and edit permission for this application.</ContentNotification>}
-          <ApplicationWorkspace key={`${project}/${entryPoint}`} module={module} project={project} canManage={canManage}/>
+          {!canManage && module !== 'sales' && <ContentNotification type="info">Read-only access. Saving requires View and edit permission for this application.</ContentNotification>}
+          <ApplicationWorkspace key={`${project}/${entryPoint}`} module={module} project={project} canManage={canManage} canEditPrices={canEditPrices} canPublish={canPublish}/>
         </React.Fragment>}
     </Spacings.Stack>
   </InfoMainPage></React.Fragment>;

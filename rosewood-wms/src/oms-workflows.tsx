@@ -17,13 +17,15 @@ import {readOperation,createOperation,updateOperation,operationStatus,type Opera
 import {Notice,Section} from './shared';
 import {OMS_CONTAINER,emptyOmsOperations,validateOmsOperations,createAllocation,cancelAllocation,lineInventoryContext,
   createReturnRequest,prepareReturnReceipt,reconcileReturnReceipt,releaseRejectedReceipt,refundBudget,createRefundRequest,
-  cancelReturnRequest,cancelRefundRequest,returnCapacity,reviewOmsRequest,updateConsignment,consignmentTransitions,recordDigitalFulfilment,currentDigitalFulfilment,type DigitalFulfilmentRecord,type ConsignmentRecord,
+  cancelReturnRequest,cancelRefundRequest,returnCapacity,reviewOmsRequest,updateConsignment,consignmentTransitions,recordDigitalFulfilment,currentDigitalFulfilment,
+  APPENDIX_A_SEQUENCES,deriveCustomerOrderStatus,bulkUpdatePropertyDeliveryOrders,advanceExternalDeliveryOrder,
+  type DeliveryOrderStatus,type DigitalFulfilmentRecord,type ConsignmentRecord,
   type OmsOrder,type OmsOperations,type OmsInventory} from './oms-domain';
 import {parseOmsMajorAmount,formatOmsMoney} from './oms-money';
 import {readOrderReservationCart,orderReservationRows,reservationTotal,type ReservationObservation} from './order-reservations';
 
 type Document=OperationDocument<OmsOperations>;
-type Marker={id:string;collection:'allocations'|'returns'|'refunds'|'consignments'|'digitalFulfilment';status:string;approval?:string};
+type Marker={id:string;collection:'allocations'|'returns'|'refunds'|'consignments'|'digitalFulfilment'|'deliveryOrders';status:string;approval?:string};
 type Preview={actorId?:string;orderVersion:number;documentVersion:number;summary:string;marker:Marker;build?:(order:OmsOrder,data:OmsOperations,inventory?:OmsInventory)=>OmsOperations;inventory?:OmsInventory;receiptId?:string};
 const statuses:Record<string,string>={planned:'Planned — not reserved',cancelled:'Cancelled',requested:'Requested — awaiting execution',receiving:'Receipt reconciliation required',received:'Receipt recorded',executing:'Execution pending',completed:'Completed',rejected:'Rejected'};
 
@@ -40,6 +42,7 @@ export default function OrderOperations({order:initialOrder,canManage,onReload,o
   const [reservationObservation,setReservationObservation]=useState<ReservationObservation>({}),[reservationClock,setReservationClock]=useState(Date.now());
   const [cancellationReasons,setCancellationReasons]=useState<Record<string,string>>({});
   const [statusReasons,setStatusReasons]=useState<Record<string,string>>({}),[nextStatuses,setNextStatuses]=useState<Record<string,ConsignmentRecord['status']>>({}),[approvalReasons,setApprovalReasons]=useState<Record<string,string>>({});
+  const [selectedDoCodes,setSelectedDoCodes]=useState<Record<string,boolean>>({}),[bulkDoStatus,setBulkDoStatus]=useState<string>('Acknowledged'),[doTrackingNumbers,setDoTrackingNumbers]=useState<Record<string,string>>({});
   const data=document?.value||emptyOmsOperations(initialOrder.id);
   const clearPreview=()=>setPreview(undefined);
   const reload=useCallback(async()=>{
@@ -53,7 +56,7 @@ export default function OrderOperations({order:initialOrder,canManage,onReload,o
       const raw=window.sessionStorage.getItem(storageKey);
       if(raw){
         const marker=JSON.parse(raw) as Marker;
-        const collection=marker.collection==='allocations'||marker.collection==='returns'||marker.collection==='refunds'||marker.collection==='consignments'||marker.collection==='digitalFulfilment'?marker.collection:undefined;
+        const collection=marker.collection==='allocations'||marker.collection==='returns'||marker.collection==='refunds'||marker.collection==='consignments'||marker.collection==='digitalFulfilment'||marker.collection==='deliveryOrders'?marker.collection:undefined;
         if(collection&&stored?.value[collection]?.some(item=>item.id===marker.id&&item.status===marker.status&&(!marker.approval||('approval' in item&&item.approval?.status===marker.approval)))){
           window.sessionStorage.removeItem(storageKey);setBlocked(false);setMessage('The previous operation was confirmed. No duplicate was submitted.');
         }else{setBlocked(true);setError('The previous save is unconfirmed. New writes are paused. Refresh to verify or contact your administrator; there is no automatic retry.');}
@@ -157,6 +160,60 @@ export default function OrderOperations({order:initialOrder,canManage,onReload,o
     <Notice error={error||domainError} message={message}/>
     <Spacings.Inline><SecondaryButton label="Refresh Operations / Verify Result" isDisabled={busy||loading} onClick={()=>void reload()}/>{loading&&<LoadingSpinner/>}</Spacings.Inline>
     <Text.Detail>Records persist in commercetools. Version conflicts require a new review. Stock reservation, restocking and payment refunds are not executed here.</Text.Detail>
+    {data.deliveryOrders&&data.deliveryOrders.length>0&&<Section title={`Delivery Orders (Appendix A) · Derived Order Status: ${deriveCustomerOrderStatus(data.deliveryOrders)}`}>
+      <Text.Detail>Each Delivery Order tracks its Appendix A fulfilment sequence. Property staff may update individual or bulk status only for delivery orders fulfilled by their own hotel.</Text.Detail>
+      <DataTable
+        isCondensed
+        rows={data.deliveryOrders}
+        columns={[
+          {key:'select',label:'Select'},
+          {key:'code',label:'DO Code'},
+          {key:'method',label:'Fulfilment Method'},
+          {key:'source',label:'Source / Location'},
+          {key:'status',label:'Appendix A Status'},
+          {key:'tracking',label:'Tracking / Action'},
+        ]}
+        itemRenderer={(row,col)=>{
+          if(col.key==='select')return row.fulfilmentActor==='property'?<input type="checkbox" aria-label={`Select ${row.code}`} checked={Boolean(selectedDoCodes[row.code])} disabled={disabled} onChange={e=>setSelectedDoCodes(prev=>({...prev,[row.code]:e.target.checked}))}/>:'—';
+          if(col.key==='code')return <strong>{row.code}</strong>;
+          if(col.key==='method')return row.fulfilmentMethod;
+          if(col.key==='source')return `${row.warehouseOrLocation} (${row.fulfilmentActor})`;
+          if(col.key==='status')return row.status;
+          if(row.fulfilmentMethod==='DigitalDelivery'){
+            return <SecondaryButton label={`Resend via Braze${row.resendCount?` (${row.resendCount})`:''}`} isDisabled={disabled} onClick={()=>showPreview({actorId:operatorId,marker:{id:row.id,collection:'deliveryOrders',status:'Email Delivered'},summary:`Trigger Braze digital delivery resend for ${row.code}.`,build:(fresh,current)=>advanceExternalDeliveryOrder(fresh,current,{code:row.code,sourceSystem:'Braze',status:'Email Delivered',resend:true})})}/>;
+          }
+          if(row.fulfilmentActor==='property'&&row.fulfilmentMethod==='HomeDelivery'){
+            return <TextField name={`do-track-${row.code}`} title="Carrier Tracking" value={doTrackingNumbers[row.code]??(row.trackingNumber||'')} isDisabled={disabled} onChange={e=>setDoTrackingNumbers(prev=>({...prev,[row.code]:e.target.value}))}/>;
+          }
+          return row.trackingNumber||'Managed by WMS / Property';
+        }}
+      />
+      <Spacings.Inline>
+        <SelectField
+          name="bulk-do-status"
+          title="Property Staff Status Update (Selected DOs)"
+          value={bulkDoStatus}
+          options={[...new Set([...APPENDIX_A_SEQUENCES.HomeDelivery,...APPENDIX_A_SEQUENCES.ClickAndCollect])].filter(s=>s!=='Created').map(s=>({value:s,label:s}))}
+          isDisabled={disabled}
+          onChange={e=>{setBulkDoStatus(String(e.target.value));clearPreview();}}
+        />
+        <PrimaryButton
+          label="Review Property DO Status Update"
+          isDisabled={disabled||!Object.values(selectedDoCodes).some(Boolean)}
+          onClick={()=>{
+            const codes=Object.entries(selectedDoCodes).filter(([,v])=>v).map(([k])=>k);
+            const first=data.deliveryOrders!.find(d=>d.code===codes[0]);
+            if(!first)return;
+            showPreview({
+              actorId:operatorId,
+              marker:{id:first.id,collection:'deliveryOrders',status:bulkDoStatus},
+              summary:`Update ${codes.join(', ')} to "${bulkDoStatus}".`,
+              build:(fresh,current)=>bulkUpdatePropertyDeliveryOrders(fresh,current,{role:'property_admin',storeKey:first.fulfilmentStoreKey,operatorId:operatorId||'mc-operator'},codes.map(code=>({code,status:bulkDoStatus as DeliveryOrderStatus,trackingNumber:doTrackingNumbers[code]}))),
+            });
+          }}
+        />
+      </Spacings.Inline>
+    </Section>}
     <Section title="Consignments">
       <Text.Detail>Groups use the order's saved Supply Channels. Progress below is operator-recorded; it does not send goods, confirm carrier delivery or change payment state.</Text.Detail>
       {!groups.length&&<Text.Body>No fulfilment groups are recorded on this order.</Text.Body>}

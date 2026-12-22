@@ -20,6 +20,22 @@ export default {
       "manage_products"
     ]
   },
+  "additionalOAuthScopes": [
+    {
+      "name": "price-editing",
+      "view": [
+        "view_project_settings"
+      ],
+      "manage": []
+    },
+    {
+      "name": "publishing",
+      "view": [
+        "view_project_settings"
+      ],
+      "manage": []
+    }
+  ],
   "icon": "${path:@commercetools-frontend/assets/application-icons/files.svg}",
   "mainMenuLink": {
     "defaultLabel": "PIM",

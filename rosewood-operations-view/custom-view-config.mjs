@@ -29,6 +29,22 @@ export default {
       "manage_orders"
     ]
   },
+  "additionalOAuthScopes": [
+    {
+      "name": "price-editing",
+      "view": [
+        "view_project_settings"
+      ],
+      "manage": []
+    },
+    {
+      "name": "publishing",
+      "view": [
+        "view_project_settings"
+      ],
+      "manage": []
+    }
+  ],
   "type": "CustomPanel",
   "typeSettings": {
     "size": "LARGE"

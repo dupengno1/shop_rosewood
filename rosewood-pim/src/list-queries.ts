@@ -4,7 +4,7 @@ import {productQuality, localized as localize} from './domain';
 
 const localized = (value?: Record<string, string>) => localize(value, 'en') || '—';
 
-export type ApplicationModule = 'oms' | 'wms' | 'pim';
+export type ApplicationModule = 'oms' | 'wms' | 'pim' | 'sales';
 export const PAGE_SIZE = 20;
 // One extra record determines whether the next page exists without trusting an
 // eventually consistent total. Only PAGE_SIZE rows are displayed at a time.
@@ -15,6 +15,7 @@ export const WORK_QUEUES = {
   oms: [{value:'all',label:'All Orders'},{value:'active',label:'Active Orders'},{value:'unshipped',label:'Not marked as shipped'},{value:'cancelled',label:'Cancelled'}],
   pim: [{value:'all',label:'All Products'},{value:'draft',label:'Unpublished Products'},{value:'changed',label:'Staged changes'},{value:'published',label:'Published Products'}],
   wms: [{value:'all',label:'All Inventory'},{value:'low',label:'Low Stock (≤ 5)'},{value:'empty',label:'Out of Stock (≤ 0)'},{value:'negative',label:'Negative On-stock'}],
+  sales: [{value:'all',label:'All B2C Orders'}],
 };
 export function workQueue(module:ApplicationModule,value?:string|null):string {
   return WORK_QUEUES[module].some(option=>option.value===value)?value!:'all';
@@ -22,7 +23,11 @@ export function workQueue(module:ApplicationModule,value?:string|null):string {
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function applicationModule(entryPoint: string): ApplicationModule | null {
-  return entryPoint === 'rosewood-oms' ? 'oms' : entryPoint === 'rosewood-wms' ? 'wms' : entryPoint === 'rosewood-pim' ? 'pim' : null;
+  return entryPoint === 'rosewood-oms' ? 'oms'
+    : entryPoint === 'rosewood-wms' ? 'wms'
+    : entryPoint === 'rosewood-pim' ? 'pim'
+    : entryPoint === 'rosewood-sales-dashboard' ? 'sales'
+    : null;
 }
 export function isResourceId(value: string): boolean { return uuid.test(value); }
 
@@ -119,6 +124,7 @@ export function buildListQuery(module: ApplicationModule, search: string, page: 
     oms:{active:'orderState in ("Open", "Confirmed")',unshipped:'orderState != "Cancelled" and (shipmentState is not defined or shipmentState != "Shipped")',cancelled:'orderState="Cancelled"'},
     pim:{draft:'masterData(published=false)',changed:'masterData(hasStagedChanges=true)',published:'masterData(published=true)'},
     wms:{low:'availableQuantity <= 5',empty:'availableQuantity <= 0',negative:'quantityOnStock < 0'},
+    sales:{},
   };
   const predicate=queues[module][workQueue(module,filter)];
   if(predicate)query.append('where',predicate);

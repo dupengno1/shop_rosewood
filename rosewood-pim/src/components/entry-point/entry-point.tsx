@@ -18,6 +18,7 @@ const AsyncCustomViewRoutes = React.lazy(
 const AsyncApplicationRoutes = React.lazy(
   () => import('../../application-routes' /* webpackChunkName: "application-routes" */)
 );
+const AsyncHotelManagement=React.lazy(()=>import('../../hotel-management' /* webpackChunkName: "hotel-management" */));
 
 // Ensure to setup the global error listener before any React component renders
 // in order to catch possible errors on rendering/mounting.
@@ -29,7 +30,7 @@ const EntryPoint = () => window.app.customViewId ? (
   </CustomViewShell>
 ) : (
   <ApplicationShell environment={window.app} applicationMessages={loadMessages}>
-    <AsyncApplicationRoutes />
+    {window.app.entryPointUriPath==='rosewood-hotel-management'?<AsyncHotelManagement/>:<AsyncApplicationRoutes />}
   </ApplicationShell>
 );
 

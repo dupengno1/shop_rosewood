@@ -14,7 +14,7 @@ import {ProductOperationsDetail} from './product-operations';
 import {configuredPrimaryWarehouse} from './fulfilment-warehouse';
 import PricePanel from './price-panel';
 
-export default function ProductPanel({id,variantId,nativeUrl,canManage,mode='all'}:{id:string;variantId?:number;nativeUrl:string;canManage:boolean;mode?:'all'|'pim'}) {
+export default function ProductPanel({id,variantId,nativeUrl,canManage,canEditPrices=false,canPublish=false,mode='all'}:{id:string;variantId?:number;nativeUrl:string;canManage:boolean;canEditPrices?:boolean;canPublish?:boolean;mode?:'all'|'pim'}) {
   const api=useCommerceApi();
   const [product,setProduct]=React.useState<Product>();
   const [error,setError]=useState(''),[message,setMessage]=useState(''),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false);
@@ -29,7 +29,7 @@ export default function ProductPanel({id,variantId,nativeUrl,canManage,mode='all
   useEffect(()=>{void reload();},[reload]);
   const quality=product ? productQuality(product) : null;
   async function publish() {
-    if(!canManage || saving.current || !product || !quality?.readyToPublish || !preview || !confirmed || needsReload)return;
+    if(!canPublish || saving.current || !product || !quality?.readyToPublish || !preview || !confirmed || needsReload)return;
     saving.current=true;setBusy(true);setError('');setMessage('');
     try {
       const result=await api<Product>(`products/${id}`,{version:product.version,actions:[{action:'publish'}]});
@@ -49,16 +49,17 @@ export default function ProductPanel({id,variantId,nativeUrl,canManage,mode='all
     <Text.Detail>Version {product.version} · {product.masterData.published?'Published':'Unpublished'} · {product.masterData.hasStagedChanges?'Staged Changes':'No Staged Changes'}</Text.Detail>
     <Spacings.Inline><SecondaryButton label="Refresh Data" isDisabled={busy||loading} onClick={()=>void reload()}/><NativeLink url={nativeProductUrl.href} label="Open Native Product"/></Spacings.Inline>
     <ProductOperationsDetail product={product}/>
-    <PricePanel product={product} canManage={canManage} disabled={busy||loading||needsReload} onBusyChange={setBusy} onChanged={result=>{setProduct(result);setPreview(false);setConfirmed(false);}} nativeUrl={product.priceMode==='Standalone'?new URL(`/${nativeProductUrl.pathname.split('/')[1]}/standalone-prices`,nativeProductUrl.origin).href:nativeProductUrl.href}/>
+    <PricePanel product={product} canManage={canEditPrices} disabled={busy||loading||needsReload} onBusyChange={setBusy} onChanged={result=>{setProduct(result);setPreview(false);setConfirmed(false);}} nativeUrl={product.priceMode==='Standalone'?new URL(`/${nativeProductUrl.pathname.split('/')[1]}/standalone-prices`,nativeProductUrl.origin).href:nativeProductUrl.href}/>
     <Section title="Product Quality & Publishing">
       <Text.Body>Review staged names, descriptions, images, SKUs and prices for this product before publishing.</Text.Body>
       {quality.issues.length ? quality.issues.map((issue,i)=><ContentNotification key={issue.code+i} type={issue.severity}>{issue.message}</ContentNotification>) : <ContentNotification type="success">All current checks passed.</ContentNotification>}
       <Text.Subheadline as="h4">Published / Staged Differences（{quality.diffs.length}）</Text.Subheadline>
       {quality.diffs.length ? quality.diffs.map(diff=><details key={diff.field}><summary>{diff.field}</summary><Text.Detail>Published</Text.Detail><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{diff.current}</pre><Text.Detail>Staged</Text.Detail><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{diff.staged}</pre></details>) : <Text.Body>No content differences detected.</Text.Body>}
-      {!preview ? <PrimaryButton label="Review Publication" isDisabled={!canManage||busy||loading||needsReload||!quality.readyToPublish||(!product.masterData.hasStagedChanges&&product.masterData.published)} onClick={()=>{setPreview(true);setConfirmed(false);}}/> : <Spacings.Stack scale="m">
+      {!canPublish&&<Text.Detail>Publication requires the separate Publishing permission.</Text.Detail>}
+      {!preview ? <PrimaryButton label="Review Publication" isDisabled={!canPublish||busy||loading||needsReload||!quality.readyToPublish||(!product.masterData.hasStagedChanges&&product.masterData.published)} onClick={()=>{setPreview(true);setConfirmed(false);}}/> : <Spacings.Stack scale="m">
         <ContentNotification type="warning">Publish version {product.version} with all staged changes, including the {quality.diffs.length} differences above. This affects storefront product content.</ContentNotification>
         <label><input type="checkbox" checked={confirmed} onChange={event=>setConfirmed(event.target.checked)}/> I have reviewed all changes and warnings and confirm publication.</label>
-        <Spacings.Inline><PrimaryButton label={busy?'Publishing…':'Confirm Publication'} isDisabled={!canManage||busy||!confirmed} onClick={()=>void publish()}/><SecondaryButton label="Cancel" isDisabled={busy} onClick={()=>setPreview(false)}/></Spacings.Inline>
+        <Spacings.Inline><PrimaryButton label={busy?'Publishing…':'Confirm Publication'} isDisabled={!canPublish||busy||!confirmed} onClick={()=>void publish()}/><SecondaryButton label="Cancel" isDisabled={busy} onClick={()=>setPreview(false)}/></Spacings.Inline>
       </Spacings.Stack>}
     </Section>
     {mode==='all'&&<Section title="WMS · SKU Warehouse Inventory">

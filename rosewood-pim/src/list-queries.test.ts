@@ -95,10 +95,11 @@ test('native inventory links require an exact SKU match in returned product data
   assert.equal(Object.hasOwn(listRow, 'masterData'), false);
 });
 
-test('only the three registered entry points select a module', () => {
+test('only the four registered entry points select a module', () => {
   assert.equal(applicationModule('rosewood-oms'), 'oms');
   assert.equal(applicationModule('rosewood-wms'), 'wms');
   assert.equal(applicationModule('rosewood-pim'), 'pim');
+  assert.equal(applicationModule('rosewood-sales-dashboard'), 'sales');
   assert.equal(applicationModule('orders'), null);
 });
 

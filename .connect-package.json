@@ -1,7 +1,7 @@
 {
   "generator": "rosewood-mc-connect-source-v1",
   "project": "rosewood-shop-demorosewood-shop-demo",
-  "generatedAt": "2026-11-19T05:52:27.679Z",
+  "generatedAt": "2026-12-22T07:12:08.394Z",
   "surfaces": [
     {
       "module": "oms",
@@ -28,6 +28,14 @@
       "ENTRY_POINT_URI_PATH": "rosewood-pim"
     },
     {
+      "module": "sales",
+      "name": "rosewood-sales",
+      "applicationType": "merchant-center-custom-application",
+      "CLOUD_IDENTIFIER": "gcp-au",
+      "CUSTOM_APPLICATION_ID": "cmxyd5rks000101z271t665n3",
+      "ENTRY_POINT_URI_PATH": "rosewood-sales-dashboard"
+    },
+    {
       "module": "view",
       "name": "rosewood-operations-view",
       "applicationType": "merchant-center-custom-view",
@@ -35,6 +43,6 @@
       "CUSTOM_VIEW_ID": "cmw2rttr8000v01tb358hgf5l"
     }
   ],
-  "sourceFileCountPerSurface": 62,
-  "specificationSha256": "dc8d47c54e3ea179bd4941a46eb470f904f9989e0b7e721985a43a7009dc1cd9"
+  "sourceFileCountPerSurface": 70,
+  "specificationSha256": "7e9acc80cf4b7fd660ae48cec6b94faea9e2f48ca658bd746abfd2062b836d1c"
 }

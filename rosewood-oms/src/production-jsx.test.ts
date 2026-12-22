@@ -46,6 +46,17 @@ const productData={name:{en:'QA product'},masterVariant:{id:1,sku:'QA-SKU',attri
 const product:Product={id:'QA-PRODUCT',key:'QA',version:1,masterData:{current:productData,staged:productData,published:true,hasStagedChanges:false}};
 const order:Order={id:'QA-ORDER',version:1,orderNumber:'QA-ORDER',lineItems:[],customLineItems:[],totalPrice:{centAmount:100,currencyCode:'USD'},paymentState:'Pending'};
 
+test('Sales Dashboard Custom Application panel renders real classic production JSX',()=>{
+ const components=load('sales-dashboard-panel.tsx',undefined,()=>Promise.resolve({results:[]}),{
+  project:{key:'rosewood-shop-demorosewood-shop-demo',isUserAdminOfCurrentProject:true},
+  user:{email:'admin@rosewood.test',firstName:'Global',lastName:'Admin'},
+  dataFences:null,
+ });
+ const html=render(components.default,{});
+ assert.match(html,/ROSEWOOD · B2C SALES DASHBOARD/);
+ assert.match(html,/Global B2C Multi-Store Access/);
+ assert.match(html,/Order Payment Filter/);
+});
 test('Product Operations workbench and native product panel render real classic production JSX',()=>{
  const components=load('product-operations.tsx');
  assert.match(render(components.default,{project:'qa-project'}),/Product Operations/);

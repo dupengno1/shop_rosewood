@@ -1,0 +1,9 @@
+{
+  "name": "rosewood-sales",
+  "module": "sales",
+  "expected": {
+    "CLOUD_IDENTIFIER": "gcp-au",
+    "CUSTOM_APPLICATION_ID": "cmxyd5rks000101z271t665n3",
+    "ENTRY_POINT_URI_PATH": "rosewood-sales-dashboard"
+  }
+}

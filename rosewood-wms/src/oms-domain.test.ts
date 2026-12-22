@@ -230,3 +230,47 @@ test('digital records reject physical-only/cancelled orders, anonymous actors, m
  assert.throws(()=>validateOmsOperations({...pending,digitalFulfilment:[...pending.digitalFulfilment!,...pending.digitalFulfilment!]},o.id),/Invalid digital/);
  assert.throws(()=>validateOmsOperations({...pending,digitalFulfilment:[{...pending.digitalFulfilment![0],recordedBy:{userId:''}}]},o.id),/operator ID/);
 });
+
+test('Appendix A delivery orders enforce Home/Digital/Click&Collect sequences, hotel-only bulk RBAC, and derived Customer Order status',async()=>{
+ const {createDeliveryOrderRecord,bulkUpdatePropertyDeliveryOrders,advanceExternalDeliveryOrder,deriveCustomerOrderStatus}=await import('./oms-domain');
+ const o=order();
+ let ops=emptyOmsOperations(o.id);
+ assert.equal(deriveCustomerOrderStatus(ops.deliveryOrders),'Order Confirmed');
+
+ // Create London 4-DO split order: DO-105 (Asia WMS), DO-106 (London Home), DO-107 (London Click&Collect), DO-108 (Digital)
+ ops=createDeliveryOrderRecord(o,ops,{id:id(61),code:'DO-105',fulfilmentMethod:'HomeDelivery',fulfilmentActor:'wms',warehouseOrLocation:'rw-warehouse-asia',items:[{lineItemId:id(2),sku:'RW-GLB-CANDLE-001',quantity:1}]},time);
+ ops=createDeliveryOrderRecord(o,ops,{id:id(62),code:'DO-106',fulfilmentMethod:'HomeDelivery',fulfilmentActor:'property',fulfilmentStoreKey:'rosewood-london',warehouseOrLocation:'rw-hotel-london',items:[{lineItemId:id(2),sku:'PROP-LON-COCKTAIL-006',quantity:1}]},time);
+ ops=createDeliveryOrderRecord(o,ops,{id:id(63),code:'DO-107',fulfilmentMethod:'ClickAndCollect',fulfilmentActor:'property',fulfilmentStoreKey:'rosewood-london',warehouseOrLocation:'rw-hotel-london',items:[{lineItemId:id(2),sku:'PROP-LON-CAKE-007',quantity:1}]},time);
+ ops=createDeliveryOrderRecord(o,ops,{id:id(64),code:'DO-108',fulfilmentMethod:'DigitalDelivery',fulfilmentActor:'digital',warehouseOrLocation:'givex-braze',items:[{lineItemId:id(2),sku:'RW-GLB-EGIFT-004',quantity:1}]},time);
+ assert.equal(deriveCustomerOrderStatus(ops.deliveryOrders),'Processing');
+
+ // London Property Admin bulk-acknowledges DO-106 and DO-107 together
+ ops=bulkUpdatePropertyDeliveryOrders(o,ops,{role:'property_admin',storeKey:'rosewood-london',operatorId:'lon-staff'},[
+  {code:'DO-106',status:'Acknowledged'},
+  {code:'DO-107',status:'Acknowledged'},
+ ],time);
+ assert.equal(ops.deliveryOrders?.find(d=>d.code==='DO-106')?.status,'Acknowledged');
+ assert.equal(ops.deliveryOrders?.find(d=>d.code==='DO-107')?.status,'Acknowledged');
+
+ // London staff blocked from updating regional WMS DO-105; Munich staff blocked from updating London's DO-106
+ assert.throws(()=>bulkUpdatePropertyDeliveryOrders(o,ops,{role:'property_admin',storeKey:'rosewood-london',operatorId:'lon-staff'},[{code:'DO-105',status:'Acknowledged'}],time),/fulfilled by WMS/);
+ assert.throws(()=>bulkUpdatePropertyDeliveryOrders(o,ops,{role:'property_admin',storeKey:'rosewood-munich',operatorId:'muc-staff'},[{code:'DO-106',status:'Preparing Shipment'}],time),/only update delivery orders fulfilled by their own hotel/);
+
+ // Property Home Delivery requires carrier tracking number before Shipped
+ assert.throws(()=>bulkUpdatePropertyDeliveryOrders(o,ops,{role:'property_admin',storeKey:'rosewood-london',operatorId:'lon-staff'},[{code:'DO-106',status:'Shipped'}],time),/tracking number/);
+
+ // Complete DO-105 (WMS), DO-106 (London Home), DO-108 (Digital + Resend), while DO-107 (Cake) awaits collection -> Partially Fulfilled
+ ops=advanceExternalDeliveryOrder(o,ops,{code:'DO-105',sourceSystem:'WMS',status:'Goods Receipted',trackingNumber:'WMS-ASIA-105'},time);
+ ops=bulkUpdatePropertyDeliveryOrders(o,ops,{role:'property_admin',storeKey:'rosewood-london',operatorId:'lon-staff'},[
+  {code:'DO-106',status:'Goods Receipted',trackingNumber:'LON-CARRIER-106'},
+  {code:'DO-107',status:'Ready for Collection'},
+ ],time);
+ ops=advanceExternalDeliveryOrder(o,ops,{code:'DO-108',sourceSystem:'Braze',status:'Email Delivered'},time);
+ ops=advanceExternalDeliveryOrder(o,ops,{code:'DO-108',sourceSystem:'Braze',status:'Email Delivered',resend:true},time);
+ assert.equal(ops.deliveryOrders?.find(d=>d.code==='DO-108')?.resendCount,1);
+ assert.equal(deriveCustomerOrderStatus(ops.deliveryOrders),'Partially Fulfilled');
+
+ // Confirming cake collection transitions Customer Order to Order Completed
+ ops=bulkUpdatePropertyDeliveryOrders(o,ops,{role:'property_admin',storeKey:'rosewood-london',operatorId:'lon-staff'},[{code:'DO-107',status:'Goods Collected'}],time);
+ assert.equal(deriveCustomerOrderStatus(ops.deliveryOrders),'Order Completed');
+});

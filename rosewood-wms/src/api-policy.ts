@@ -10,6 +10,8 @@ export function validateCommerceRequest(path:string,payload?:unknown):void {
   try{decoded=decodeURIComponent(pathname);}catch{throw new Error('Invalid commerce path.');}
   if(decoded.split('/').some(part=>part==='.'||part==='..')||decoded.includes('\\'))throw new Error('Invalid commerce path.');
   if(/^(products|orders|inventory)(\/|$)/.test(pathname))return;
+  if(/^in-store\/key=[A-Za-z0-9_-]{1,256}\/orders(\/|$)/.test(pathname)&&payload===undefined)return;
+  if(/^stores(\/|$)/.test(pathname)&&payload===undefined)return;
   if(/^channels(\/|$)/.test(pathname)&&payload===undefined)return;
   if(/^product-selections(\/|$)/.test(pathname)&&payload===undefined)return;
   if(payload===undefined&&pathname.startsWith('carts/')){
