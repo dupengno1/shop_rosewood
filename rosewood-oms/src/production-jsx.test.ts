@@ -278,8 +278,11 @@ test('production HK HotelManagement and InventoryPanel enforce Step 6 3-warehous
  const text=()=>dom.window.document.body.textContent||'';
  try{
   await React.act(async()=>{root.render(React.createElement(IntlProvider,{locale:'en',messages:{}},React.createElement(InventoryPanel,{key:'candle',sku:'RW-GLB-CANDLE-001',canManage:true,isGlobalAdmin:true,lockRegionalToWms:true,roleLabel:'Global Admin'})));});
-  assert.match(text(),/当前库存治理视角：Global Admin/);
-  assert.match(text(),/区域仓由 WMS 同步维护/);
+  assert.match(text(),/Active Inventory Governance Role:/);
+  assert.match(text(),/Global Admin/);
+  assert.match(text(),/Total On-Hand Stock/);
+  assert.match(text(),/Managed via WMS Regional Sync/);
+  assert.doesNotMatch(text(),/[\u4e00-\u9fff]/);
   const refreshBtn=Array.from(dom.window.document.querySelectorAll('button')).find((b:any)=>b.textContent?.includes('Refresh Latest Inventory (WMS Sync)')) as HTMLButtonElement;
   assert.ok(refreshBtn&&!refreshBtn.disabled);
   await React.act(async()=>{refreshBtn.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}));});
@@ -290,7 +293,7 @@ test('production HK HotelManagement and InventoryPanel enforce Step 6 3-warehous
   assert.match(text(),/✓ Matched/);
 
   // Native single-entry Custom View screen (entryId mode): Reset baseline then 1-click refresh all 3 regional warehouses
-  const resetBtn=Array.from(dom.window.document.querySelectorAll('button')).find((b:any)=>b.textContent?.includes('重置三仓演示基线')) as HTMLButtonElement;
+  const resetBtn=Array.from(dom.window.document.querySelectorAll('button')).find((b:any)=>b.textContent?.includes('Reset Regional Demo Baseline')) as HTMLButtonElement;
   assert.ok(resetBtn&&!resetBtn.disabled);
   await React.act(async()=>{resetBtn.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}));});
   assert.equal(rowsById[asiaEntryUuid].quantityOnStock,8);
@@ -305,16 +308,17 @@ test('production HK HotelManagement and InventoryPanel enforce Step 6 3-warehous
   assert.match(text(),/rw-warehouse-eu: 14 → 16 \(WMS: 16\)/);
   assert.match(text(),/rw-warehouse-us: 20 → 24 \(WMS: 24\)/);
 
-  // Step 5 side-by-side comparison table
-  const step5Btn=Array.from(dom.window.document.querySelectorAll('button')).find((b:any)=>b.textContent?.includes('并排对比三仓与HK本地库存 (Step 5)')) as HTMLButtonElement;
+  // Side-by-side comparison table
+  const step5Btn=Array.from(dom.window.document.querySelectorAll('button')).find((b:any)=>b.textContent?.includes('Compare Regional vs. Property Stock')) as HTMLButtonElement;
   assert.ok(step5Btn&&!step5Btn.disabled);
   await React.act(async()=>{step5Btn.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}));});
-  assert.match(text(),/Step 5 并排核对/);
+  assert.match(text(),/Regional vs\. Property Stock Parity/);
   assert.match(text(),/PROP-HK-COCKTAIL-006/);
 
   await React.act(async()=>{root.render(React.createElement(IntlProvider,{locale:'en',messages:{}},React.createElement(InventoryPanel,{key:'cocktail-switch',sku:'PROP-HK-COCKTAIL-006',canManage:true,isGlobalAdmin:false,editableChannelKeys:['rw-hotel-hk'],lockRegionalToWms:true,roleLabel:'HK Property Admin (rosewood-hk)'})));});
-  assert.match(text(),/当前库存治理视角：HK Property Admin \(rosewood-hk\)/);
-  const adjustBtn=Array.from(dom.window.document.querySelectorAll('button')).find((b:any)=>b.textContent==='更正') as HTMLButtonElement|undefined;
+  assert.match(text(),/Active Inventory Governance Role:/);
+  assert.match(text(),/HK Property Admin \(rosewood-hk\)/);
+  const adjustBtn=Array.from(dom.window.document.querySelectorAll('button')).find((b:any)=>b.textContent==='Adjust Stock') as HTMLButtonElement|undefined;
   assert.ok(adjustBtn&&!adjustBtn.disabled,'HK Property Admin must be able to adjust rw-hotel-hk stock');
   await React.act(async()=>{adjustBtn!.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}));});
   assert.ok(dom.window.document.querySelector('input[name="quantity"]'),'Adjustment form opens for HK Property Admin');
@@ -322,8 +326,8 @@ test('production HK HotelManagement and InventoryPanel enforce Step 6 3-warehous
   // Switching the same mounted panel to Global Admin must auto-close the open edit form and lock rw-hotel-hk read-only
   await React.act(async()=>{root.render(React.createElement(IntlProvider,{locale:'en',messages:{}},React.createElement(InventoryPanel,{key:'cocktail-switch',sku:'PROP-HK-COCKTAIL-006',canManage:true,isGlobalAdmin:true,lockRegionalToWms:true,roleLabel:'Global Admin'})));});
   assert.equal(dom.window.document.querySelector('input[name="quantity"]'),null,'Open edit form must close immediately when switching to Global Admin');
-  assert.match(text(),/只读（酒店自有库存，Global Admin 仅可查看）/);
-  assert.equal(Array.from(dom.window.document.querySelectorAll('button')).some((b:any)=>b.textContent==='更正'),false);
+  assert.match(text(),/Read-only \(Hotel local stock — Global Admin view only\)/);
+  assert.equal(Array.from(dom.window.document.querySelectorAll('button')).some((b:any)=>b.textContent==='Adjust Stock'),false);
  }finally{await React.act(async()=>{root.unmount();});dom.window.close();for(const [name,descriptor]of previous)if(descriptor)Object.defineProperty(globals,name,descriptor);else delete globals[name];}
 });
 
@@ -374,24 +378,37 @@ test('production ProductPanel enforces 003/004/005/006/007/008 origin-aware RBAC
  const hkPolicy={isGlobalAdmin:false,activeStoreKey:'rosewood-hk',activeRoleView:'hk-property' as const,editableChannelKeys:['rw-hotel-hk'],lockRegionalToWms:true,roleLabel:'HK Property Admin (rosewood-hk)'};
  const glbPolicy={isGlobalAdmin:true,activeStoreKey:null,activeRoleView:'global' as const,lockRegionalToWms:true,roleLabel:'Global Admin'};
  try{
+  // 0. OperatorRoleSwitcher renders wrap-safe accessible segmented pills with aria-pressed
+  const Shared=load('shared.tsx');
+  const switcherHtml=render(Shared.OperatorRoleSwitcher,{policy:{...hkPolicy,canSwitchRoleView:true},onSelectRole:()=>{}});
+  assert.match(switcherHtml,/Role Governance View/);
+  assert.match(switcherHtml,/aria-pressed="true"/);
+  assert.doesNotMatch(switcherHtml,/[\u4e00-\u9fff]/);
+
   // 1. HK Property Admin on Global Product: strictly read-only content/price/publish, no B2B editor, CAN toggle rosewood-hk-curated
   await React.act(async()=>{root.render(React.createElement(IntlProvider,{locale:'en',messages:{}},React.createElement(ProductPanel,{key:'hk-on-glb',id:'prod-glb',nativeUrl:'https://mc.example.invalid/proj/products/prod-glb',canManage:true,canEditPrices:true,canPublish:true,mode:'all',inventoryPolicy:hkPolicy})));});
-  assert.match(text(),/仅拥有只读查看权限/);
+  assert.match(text(),/Read-only governance mode/);
+  assert.match(text(),/General Merchandise/);
+  assert.doesNotMatch(text(),/pt-gen/);
+  assert.doesNotMatch(text(),/[\u4e00-\u9fff]/);
+  const heroImg=dom.window.document.querySelector('img[src="https://example.test/candle.jpg"]');
+  assert.ok(heroImg,'Product Hero Card must render actual thumbnail <img> instead of raw URL text');
   assert.equal(button('Edit Staged Details & SKU Fulfilment Methods'),undefined);
   assert.equal(button('Manage B2B Property Prices'),undefined);
   assert.equal(button('Edit amount')?.disabled,true);
   assert.equal(button('Review Publication')?.disabled,true);
-  const curateBtn=button('加入本站精选目录 (rosewood-hk-curated)');
+  const curateBtn=button('Include in Curated Selection (rosewood-hk-curated)');
   assert.ok(curateBtn&&!curateBtn.disabled);
   await React.act(async()=>{curateBtn!.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}));});
   assert.equal(productWrites,0,'Curated selection opt-in must never mutate Product master data');
   assert.equal(selectionWrites.length,1);
   assert.deepEqual(selectionWrites[0].actions[0],{action:'addProduct',product:{typeId:'product',id:'prod-glb'},variantSelection:{type:'includeOnly',skus:['RW-GLB-CANDLE-001']}});
-  const promoBtn=button('查看关联商品促销活动 (Active Promotions)');
+  const promoBtn=button('Inspect Active Promotions');
   assert.ok(promoBtn&&!promoBtn.disabled);
   await React.act(async()=>{promoBtn!.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}));});
-  assert.match(text(),/Signature Candle Launch Promotion \(rw-candle-launch-promo\)/);
-  assert.match(text(),/只读（全球统一促销，分站不可修改）/);
+  assert.match(text(),/Signature Candle Launch Promotion/);
+  assert.match(text(),/rw-candle-launch-promo/);
+  assert.match(text(),/Read-Only \(Global Promotion\)/);
 
   // 2. Global Admin on Global Product: full master/fulfilment edit, B2B property price button, B2C price edit
   await React.act(async()=>{root.render(React.createElement(IntlProvider,{locale:'en',messages:{}},React.createElement(ProductPanel,{key:'glb-on-glb',id:'prod-glb',nativeUrl:'https://mc.example.invalid/proj/products/prod-glb',canManage:true,canEditPrices:true,canPublish:true,mode:'all',inventoryPolicy:glbPolicy})));});
@@ -399,15 +416,72 @@ test('production ProductPanel enforces 003/004/005/006/007/008 origin-aware RBAC
   assert.ok(button('Manage B2B Property Prices'));
   assert.equal(button('Edit amount')?.disabled,false);
 
-  // 3. HK Property Admin vs Global Admin on HK Local Perishable (Req 005 & 007)
+  // 3. HK Property Admin vs Global Admin on HK Local Perishable
   await React.act(async()=>{root.render(React.createElement(IntlProvider,{locale:'en',messages:{}},React.createElement(ProductPanel,{key:'hk-on-tart',id:'prod-hk-tart',nativeUrl:'https://mc.example.invalid/proj/products/prod-hk-tart',canManage:true,canEditPrices:true,canPublish:true,mode:'all',inventoryPolicy:hkPolicy})));});
   assert.ok(button('Edit Staged Details & SKU Fulfilment Methods'));
-  assert.match(text(),/Perishables 商品配额治理（Product Quota）/);
-  assert.ok(button('更新每日配额'));
+  assert.match(text(),/Perishables Product Quota Governance/);
+  assert.match(text(),/Perishables \(Daily Quota\)/);
+  assert.ok(button('Update Daily Quota'));
 
   await React.act(async()=>{root.render(React.createElement(IntlProvider,{locale:'en',messages:{}},React.createElement(ProductPanel,{key:'glb-on-tart',id:'prod-hk-tart',nativeUrl:'https://mc.example.invalid/proj/products/prod-hk-tart',canManage:true,canEditPrices:true,canPublish:true,mode:'all',inventoryPolicy:glbPolicy})));});
-  assert.match(text(),/酒店专属商品归属 rosewood-hk/);
+  assert.match(text(),/Property-exclusive boundary: This local product belongs to rosewood-hk/);
   assert.equal(button('Edit Staged Details & SKU Fulfilment Methods'),undefined);
-  assert.equal(button('更新每日配额'),undefined);
+  assert.equal(button('Update Daily Quota'),undefined);
+ }finally{await React.act(async()=>{root.unmount();});dom.window.close();for(const [name,descriptor]of previous)if(descriptor)Object.defineProperty(globals,name,descriptor);else delete globals[name];}
+});
+
+test('production OMS Delivery Orders table allows Regional WMS Preparing Shipment milestone selection and initial Braze Email Delivered callback',async()=>{
+ const configRequire=createRequire(requireFromSource.resolve('@commercetools-frontend/application-config')),{JSDOM}=configRequire('jsdom');
+ const dom=new JSDOM('<div id="root"></div>',{url:'https://qa.example.invalid'}),globals=globalThis as any,previous=new Map<string,PropertyDescriptor|undefined>();
+ for(const [name,value] of Object.entries({window:dom.window,document:dom.window.document,navigator:dom.window.navigator,HTMLElement:dom.window.HTMLElement,Element:dom.window.Element,getComputedStyle:dom.window.getComputedStyle,IS_REACT_ACT_ENVIRONMENT:true})){
+  previous.set(name,Object.getOwnPropertyDescriptor(globals,name));Object.defineProperty(globals,name,{value,writable:true,configurable:true});
+ }
+ const id=(n:number)=>`12345678-1234-4234-8234-${String(n).padStart(12,'0')}`;
+ let liveOrder:any={id:id(1),version:1,orderState:'Confirmed',shipmentState:'Pending',totalPrice:{centAmount:51000,currencyCode:'USD'},lineItems:[{id:id(2),quantity:1,name:{en:'Sports tank'},variant:{sku:'RW-GLB-TANK-003'},supplyChannel:{id:id(3),obj:{key:'rw-warehouse-eu'}}}],customLineItems:[]};
+ let doc:any={
+  id:id(9),container:'rw-mc-oms-operations',key:id(1),version:1,
+  value:{
+   schemaVersion:1,orderId:id(1),allocations:[],returns:[],refunds:[],
+   deliveryOrders:[
+    {id:id(10),code:'DO-102',fulfilmentMethod:'HomeDelivery',fulfilmentActor:'wms',warehouseOrLocation:'rw-warehouse-eu',status:'Created',items:[{lineItemId:id(2),sku:'RW-GLB-TANK-003',quantity:1}],updatedAt:'2026-12-23T00:00:00.000Z',updatedBy:'commercetools',orderVersionObserved:1},
+    {id:id(11),code:'DO-103',fulfilmentMethod:'DigitalDelivery',fulfilmentActor:'digital',warehouseOrLocation:'givex-braze',status:'Email Requested',items:[{lineItemId:id(2),sku:'RW-GLB-EGIFT-004',quantity:1}],updatedAt:'2026-12-23T00:00:00.000Z',updatedBy:'commercetools',orderVersionObserved:1},
+   ],
+  },
+ };
+ const api=async(path:string,payload?:any)=>{
+  if(payload&&path==='custom-objects'){
+   doc={...doc,version:doc.version+1,value:structuredClone(payload.value)};
+   return structuredClone(doc);
+  }
+  if(payload&&path.startsWith('orders/')){
+   liveOrder={...liveOrder,version:liveOrder.version+1};
+   return structuredClone(liveOrder);
+  }
+  if(path.startsWith('orders/'))return structuredClone(liveOrder);
+  if(path.startsWith('custom-objects/'))return structuredClone(doc);
+  throw Error('Unexpected request '+path);
+ };
+ const context={user:{id:'mc-global-admin'},project:{isUserAdminOfCurrentProject:true}};
+ const component=load('oms-workflows.tsx',undefined,api,context).default,{createRoot}=requireFromSource('react-dom/client'),root=createRoot(dom.window.document.getElementById('root'));
+ const text=()=>dom.window.document.body.textContent||'';
+ const button=(label:string)=>Array.from(dom.window.document.querySelectorAll('button')).find((b:any)=>b.textContent?.includes(label)) as HTMLButtonElement|undefined;
+ try{
+  await React.act(async()=>{root.render(React.createElement(IntlProvider,{locale:'en',messages:{}},React.createElement(component,{order:liveOrder,canManage:true})));});
+  const select=dom.window.document.querySelector('select[aria-label="WMS target status for DO-102"]') as HTMLSelectElement;
+  assert.ok(select,'Expected WMS milestone select for DO-102');
+  await React.act(async()=>{select.value='Preparing Shipment';select.dispatchEvent(new dom.window.Event('change',{bubbles:true}));});
+  const wmsBtn=button('WMS → Preparing Shipment');
+  assert.ok(wmsBtn&&!wmsBtn.disabled);
+  await React.act(async()=>{wmsBtn!.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}));});
+  await React.act(async()=>{button('Confirm Save')!.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}));});
+  assert.equal(doc.value.deliveryOrders[0].status,'Preparing Shipment');
+
+  const brazeBtn=button('Braze → Email Delivered');
+  assert.ok(brazeBtn&&!brazeBtn.disabled);
+  await React.act(async()=>{brazeBtn!.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}));});
+  await React.act(async()=>{button('Confirm Save')!.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}));});
+  assert.equal(doc.value.deliveryOrders[1].status,'Email Delivered');
+  assert.equal(doc.value.deliveryOrders[1].resendCount,undefined);
+  assert.match(text(),/Derived Order Status: Partially Fulfilled/);
  }finally{await React.act(async()=>{root.unmount();});dom.window.close();for(const [name,descriptor]of previous)if(descriptor)Object.defineProperty(globals,name,descriptor);else delete globals[name];}
 });

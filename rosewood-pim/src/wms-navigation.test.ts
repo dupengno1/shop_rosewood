@@ -20,9 +20,9 @@ test('returning to the list clears only selected WMS document and preserves exac
 });
 test('invalid direct links fail closed instead of broadening the server query or reading a different document',()=>{
   assert.throws(()=>readWmsNavigation('#wmsDocument=../other','count'),/UUID/);
-  assert.throws(()=>readWmsNavigation('#wmsStatus=applied','transfer'),/不支持/);
-  assert.throws(()=>wmsFilters('count','SKU\nINJECT'),/控制字符/);
-  assert.throws(()=>wmsFilters('count','x'.repeat(257)),/最多/);
-  assert.throws(()=>wmsFilters('count','','','x'.repeat(121)),/最多/);
+  assert.throws(()=>readWmsNavigation('#wmsStatus=applied','transfer'),/does not support/);
+  assert.throws(()=>wmsFilters('count','SKU\nINJECT'),/control characters/);
+  assert.throws(()=>wmsFilters('count','x'.repeat(257)),/must not exceed/);
+  assert.throws(()=>wmsFilters('count','','','x'.repeat(121)),/must not exceed/);
   assert.throws(()=>wmsDocumentKey('not-a-uuid'),/UUID/);
 });

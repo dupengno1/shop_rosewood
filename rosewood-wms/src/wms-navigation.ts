@@ -4,13 +4,13 @@ export type WmsFilters={type:WmsMode;sku?:string;status?:string;reference?:strin
 export type WmsNavigation={document:string;filters:WmsFilters};
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export function wmsFilters(mode:WmsMode,sku='',status='',reference=''):WmsFilters{
-  const cleanSku=wmsText(sku,'筛选 SKU',256),cleanReference=wmsText(reference,'筛选关联单号',120);
-  if(status&&!WMS_MODE_STATUSES[mode].includes(status))throw new Error('此类单据不支持当前状态筛选，请清空筛选后重试。');
+  const cleanSku=wmsText(sku,'SKU filter',256),cleanReference=wmsText(reference,'Reference filter',120);
+  if(status&&!WMS_MODE_STATUSES[mode].includes(status))throw new Error('This document type does not support the requested status filter; clear filters and retry.');
   return {type:mode,...(cleanSku?{sku:cleanSku}:{}),...(status?{status}:{}),...(cleanReference?{reference:cleanReference}:{})};
 }
 export function wmsDocumentKey(value:string):string{
   const key=value.trim();
-  if(key&&!UUID.test(key))throw new Error('单据编号必须为有效 UUID。');
+  if(key&&!UUID.test(key))throw new Error('Document ID must be a valid UUID.');
   return key;
 }
 export function readWmsNavigation(hash:string,mode:WmsMode):WmsNavigation{

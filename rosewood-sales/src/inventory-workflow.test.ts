@@ -85,7 +85,7 @@ test('unapplied ambiguous request requires explicit same-version resend, and blo
   assert.equal(result.state, 'retry-allowed'); assert.ok(f.document.value.pending);
   const writeCount = f.writes.length;
   assert.equal((await resumeInventoryStep(f.api, f.document)).state, 'retry-allowed'); assert.equal(f.writes.length, writeCount);
-  await assert.rejects(executeInventoryStep(f.api, f.document, input(f, secondStep)), /待确认/);
+  await assert.rejects(executeInventoryStep(f.api, f.document, input(f, secondStep)), /unconfirmed inventory step/);
   f.failStockBeforeWrite = false;
   const recovered = await resumeInventoryStep(f.api, f.document, {retryIfUnchanged: true, expectedStepId: f.document.value.pending!.stepId, expectedDocumentVersion: f.document.version});
   assert.equal(recovered.state, 'complete');
@@ -128,12 +128,12 @@ test('confirmed prior receipt can be superseded while preserving unrelated same-
 });
 test('foreign types, malformed receipts, stale snapshots and document conflicts fail before stock writes', async () => {
   const a = fixture(); a.inventory = {...a.inventory, custom: {type: {id: key}, fields: {businessTag: 'preserve'}}};
-  await assert.rejects(executeInventoryStep(a.api, a.document, input(a)), /其他 Custom Type/); assert.equal(a.writes.length, 0);
+  await assert.rejects(executeInventoryStep(a.api, a.document, input(a)), /another Custom Type/); assert.equal(a.writes.length, 0);
   const b = fixture(); b.inventory = {...b.inventory, custom: {type: {id: INVENTORY_ADJUSTMENT_TYPE_ID}, fields: {rwWorkflowReceipt: stepId}}};
   assert.equal((await inspectInventoryReceipt(b.api, b.inventory)).blocked, true);
   await assert.rejects(executeInventoryStep(b.api, b.document, input(b))); assert.equal(b.writes.length, 0);
   const c = fixture(); const original = input(c); c.inventory = {...c.inventory, version: 8};
-  await assert.rejects(executeInventoryStep(c.api, c.document, original), /库存已变化/); assert.equal(c.writes.length, 0);
+  await assert.rejects(executeInventoryStep(c.api, c.document, original), /Inventory changed since preview/); assert.equal(c.writes.length, 0);
   const d = fixture(); d.conflictIntent = true;
   await assert.rejects(executeInventoryStep(d.api, d.document, input(d)));
   assert.equal(d.writes.filter(call => call.path.startsWith('inventory/')).length, 0);
@@ -141,7 +141,7 @@ test('foreign types, malformed receipts, stale snapshots and document conflicts 
 test('source deduction rechecks authoritative availability both before intent and explicit recovery', async () => {
   for (const availableQuantity of [undefined, 1]) {
     const f = fixture(); f.inventory = {...f.inventory, availableQuantity};
-    await assert.rejects(executeInventoryStep(f.api, f.document, input(f)), /可用库存不足或未知/);
+    await assert.rejects(executeInventoryStep(f.api, f.document, input(f)), /Available stock is insufficient or unknown/);
     assert.equal(f.writes.length, 0);
   }
   const f = fixture(); f.failStockBeforeWrite = true;
@@ -161,14 +161,14 @@ test('an old UI confirmation cannot resend a newer pending step or changed docum
   f.failStockBeforeWrite = true;
   await executeInventoryStep(f.api, f.document, input(f, secondStep));
   const before = f.writes.length;
-  await assert.rejects(resumeInventoryStep(f.api, shown, confirmation), /步骤已变化/);
+  await assert.rejects(resumeInventoryStep(f.api, shown, confirmation), /pending step changed/);
   assert.equal(f.writes.length, before);
   assert.equal(f.document.value.pending?.stepId, secondStep);
   assert.equal(f.inventory.quantityOnStock, 8);
   const sameStepShown = f.document;
   await f.api('custom-objects', {container: sameStepShown.container, key: sameStepShown.key, version: sameStepShown.version, value: sameStepShown.value});
   const writesAfterDocumentChange = f.writes.length;
-  await assert.rejects(resumeInventoryStep(f.api, sameStepShown, {retryIfUnchanged: true, expectedStepId: secondStep, expectedDocumentVersion: sameStepShown.version}), /步骤已变化/);
+  await assert.rejects(resumeInventoryStep(f.api, sameStepShown, {retryIfUnchanged: true, expectedStepId: secondStep, expectedDocumentVersion: sameStepShown.version}), /pending step changed/);
   assert.equal(f.writes.length, writesAfterDocumentChange);
   await assert.rejects(resumeInventoryStep(f.api, f.document, {retryIfUnchanged: true}));
 });

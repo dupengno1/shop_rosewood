@@ -3,11 +3,11 @@ import {inventoryChange, type InventoryResource} from './domain';
 // Filled only with the Custom Type registered in the current demo project.
 export const INVENTORY_ADJUSTMENT_TYPE_ID = '6ae08596-ad7d-4c3f-8c5b-09d81a627abd';
 export const INVENTORY_ADJUSTMENT_REASONS = [
-  {value: 'count', label: '盘点修正'},
-  {value: 'reconcile', label: '库存对账'},
-  {value: 'damage', label: '损耗 / 报损'},
-  {value: 'return', label: '退货入库'},
-  {value: 'other', label: '其他'},
+  {value: 'count', label: 'Physical count correction'},
+  {value: 'reconcile', label: 'Stock reconciliation'},
+  {value: 'damage', label: 'Damage / write-off'},
+  {value: 'return', label: 'Customer return'},
+  {value: 'other', label: 'Other'},
 ] as const;
 
 const REGIONAL_WMS_CHANNEL_KEYS = new Set(['rw-warehouse-asia', 'rw-warehouse-eu', 'rw-warehouse-us']);
@@ -41,14 +41,14 @@ export type StockAdjustmentMode = 'set' | 'add' | 'deduct';
 
 export function resolveAdjustedStockQuantity(before: number, mode: StockAdjustmentMode, rawInput: string | number): number {
   const str = String(rawInput ?? '').trim();
-  if (!/^\d+$/.test(str)) throw new Error('请输入非负整数数量。');
+  if (!/^\d+$/.test(str)) throw new Error('Enter a non-negative whole number quantity.');
   const parsed = Number(str);
-  if (!Number.isSafeInteger(parsed) || parsed < 0) throw new Error('数量必须是安全非负整数。');
+  if (!Number.isSafeInteger(parsed) || parsed < 0) throw new Error('Quantity must be a non-negative safe integer.');
   if (mode === 'set') return parsed;
-  if (parsed === 0) throw new Error(mode === 'add' ? '请输入大于 0 的入库增加数量。' : '请输入大于 0 的出库扣减数量。');
+  if (parsed === 0) throw new Error(mode === 'add' ? 'Enter an inbound addition quantity greater than 0.' : 'Enter an outbound deduction quantity greater than 0.');
   const target = mode === 'add' ? before + parsed : before - parsed;
   if (!Number.isSafeInteger(target) || target < 0) {
-    throw new Error(`扣减数量（${parsed}）不能超过当前在库量（${before}）。`);
+    throw new Error(`Deduction quantity (${parsed}) cannot exceed current on-hand stock (${before}).`);
   }
   return target;
 }
@@ -166,19 +166,19 @@ export function resolveInventoryRowWritePolicy(
   const channelKey = row.supplyChannel?.obj?.key;
   const sku = String(row.sku || '');
   if (options.editableChannelKeys && (!channelKey || !options.editableChannelKeys.includes(channelKey))) {
-    return {canManualAdjust: false, blockReason: '只读（非本角色可写库位）'};
+    return {canManualAdjust: false, blockReason: 'Read-only (Outside assigned property channels)'};
   }
   if (options.isGlobalAdmin && isHotelLocalChannelKey(channelKey)) {
-    return {canManualAdjust: false, blockReason: '只读（酒店自有库存，Global Admin 仅可查看）'};
+    return {canManualAdjust: false, blockReason: 'Read-only (Hotel local stock — Global Admin view only)'};
   }
   if ((options.lockRegionalToWms || sku.startsWith('RW-GLB-')) && channelKey && REGIONAL_WMS_CHANNEL_KEYS.has(channelKey)) {
-    return {canManualAdjust: false, blockReason: '区域仓由 WMS 同步维护'};
+    return {canManualAdjust: false, blockReason: 'Managed via WMS Regional Sync'};
   }
   if ((sku.startsWith('PROP-') || sku.startsWith('rw-hk-')) && channelKey && REGIONAL_WMS_CHANNEL_KEYS.has(channelKey)) {
-    return {canManualAdjust: false, blockReason: '酒店本地商品禁止写入区域仓'};
+    return {canManualAdjust: false, blockReason: 'Property-exclusive SKU cannot write to regional warehouses'};
   }
   if (sku.startsWith('RW-GLB-') && isHotelLocalChannelKey(channelKey)) {
-    return {canManualAdjust: false, blockReason: '全球商品禁止写入酒店自有仓'};
+    return {canManualAdjust: false, blockReason: 'Global SKU cannot write to hotel local storerooms'};
   }
   return {canManualAdjust: true};
 }
@@ -186,13 +186,13 @@ export function resolveInventoryRowWritePolicy(
 export function assertWmsWorkflowChannelPolicy(
   row: {sku?: string; supplyChannel?: {id?: string; obj?: {key?: string}}},
   policy?: {isGlobalAdmin?: boolean; editableChannelKeys?: string[]; lockRegionalToWms?: boolean; roleLabel?: string},
-  contextLabel = '当前库位',
+  contextLabel = 'Target channel',
 ): void {
   if (!policy) return;
   const check = resolveInventoryRowWritePolicy(row, policy);
   if (!check.canManualAdjust) {
     const channelKey = row.supplyChannel?.obj?.key || row.supplyChannel?.id || 'unscoped';
-    throw new Error(`${contextLabel}（${channelKey}）不可由 ${policy.roleLabel || '当前角色'} 执行盘点或调拨：${check.blockReason || '只读权限'}`);
+    throw new Error(`${contextLabel} (${channelKey}) cannot be counted or transferred by ${policy.roleLabel || 'current role'}: ${check.blockReason || 'Read-only access'}`);
   }
 }
 export type InventoryAdjustmentReason = typeof INVENTORY_ADJUSTMENT_REASONS[number]['value'];
@@ -211,21 +211,21 @@ export type InventoryAdjustmentPreview = {
 };
 
 export function inventoryAdjustmentBlock(entry: InventoryAdjustmentEntry): string | undefined {
-  if (!INVENTORY_ADJUSTMENT_TYPE_ID) return '库存调整原因尚未配置，暂不能保存更正。';
+  if (!INVENTORY_ADJUSTMENT_TYPE_ID) return 'Inventory adjustment Custom Type is not configured; changes cannot be saved.';
   if (entry.custom && entry.custom.type?.id !== INVENTORY_ADJUSTMENT_TYPE_ID) {
-    return '此库存记录已使用其他 Custom Type。为保留现有业务字段，本面板不允许调整；请由管理员确认兼容方案。';
+    return 'This inventory entry uses another Custom Type. To preserve existing business fields, manual adjustment is disabled in this panel.';
   }
   return undefined;
 }
 
 function text(value: unknown, label: string, maximum: number): string {
   if (value === undefined) return '';
-  if (typeof value !== 'string') throw new Error(`${label}格式不正确。`);
+  if (typeof value !== 'string') throw new Error(`${label} format is invalid.`);
   if (/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(value)) {
-    throw new Error(`${label}不能包含控制字符或换行。`);
+    throw new Error(`${label} must not contain control characters or line breaks.`);
   }
   const trimmed = value.trim();
-  if (trimmed.length > maximum) throw new Error(`${label}最多 ${maximum} 个字符。`);
+  if (trimmed.length > maximum) throw new Error(`${label} must not exceed ${maximum} characters.`);
   return trimmed;
 }
 
@@ -234,13 +234,13 @@ export function previewInventoryAdjustment(
 ): InventoryAdjustmentPreview {
   const block = inventoryAdjustmentBlock(entry);
   if (block) throw new Error(block);
-  const reason = text(input.reason, '调整原因', 20);
-  if (!INVENTORY_ADJUSTMENT_REASONS.some(option => option.value === reason)) throw new Error('请选择调整原因。');
-  const note = text(input.note, '调整说明', 500);
-  const reference = text(input.reference, '单据编号', 120);
-  if (reason === 'other' && !note) throw new Error('选择“其他”原因时必须填写调整说明。');
+  const reason = text(input.reason, 'Adjustment reason', 20);
+  if (!INVENTORY_ADJUSTMENT_REASONS.some(option => option.value === reason)) throw new Error('Select an adjustment reason.');
+  const note = text(input.note, 'Adjustment note', 500);
+  const reference = text(input.reference, 'Reference number', 120);
+  if (reason === 'other' && !note) throw new Error('An adjustment note is required when reason is "Other".');
   const change = inventoryChange(entry, quantity);
-  if (change.delta === 0) throw new Error('库存数量没有变化，无需重复提交调整。');
+  if (change.delta === 0) throw new Error('Stock quantity is unchanged; no duplicate adjustment was submitted.');
   return {before: change.before, after: change.after, delta: change.delta, version: change.version,
     reason: reason as InventoryAdjustmentReason, note, reference};
 }
@@ -250,9 +250,9 @@ export function buildInventoryAdjustment(
 ): {version: number; actions: AdjustmentAction[]} {
   const checked = previewInventoryAdjustment(entry, preview.after, preview);
   if (checked.version !== preview.version || checked.before !== preview.before || checked.delta !== preview.delta) {
-    throw new Error('库存记录已变化，请重新预览本次调整。');
+    throw new Error('Inventory entry changed after preview. Review the adjustment again.');
   }
-  if (!Number.isFinite(at.getTime())) throw new Error('调整时间无效，请重新预览。');
+  if (!Number.isFinite(at.getTime())) throw new Error('Adjustment timestamp is invalid. Review the adjustment again.');
   const fields: Record<string, FieldValue> = {
     rwAdjustmentReason: checked.reason,
     rwAdjustmentAt: at.toISOString(),

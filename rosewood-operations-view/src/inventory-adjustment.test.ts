@@ -15,12 +15,12 @@ const entry = (custom?: InventoryAdjustmentEntry['custom']): InventoryAdjustment
 test('inventory adjustment requires a supported reason and a note for other', () => {
   const row = entry();
   for (const reason of ['', ' ', 'unknown']) {
-    assert.throws(() => previewInventoryAdjustment(row, '11', {reason}), /请选择调整原因/);
+    assert.throws(() => previewInventoryAdjustment(row, '11', {reason}), /Select an adjustment reason/);
   }
-  assert.throws(() => previewInventoryAdjustment(row, '11', {reason: 'other', note: ' '}), /必须填写调整说明/);
-  const preview = previewInventoryAdjustment(row, '11', {reason: ' count ', note: ' 实盘核对 ', reference: ' COUNT-001 '});
+  assert.throws(() => previewInventoryAdjustment(row, '11', {reason: 'other', note: ' '}), /An adjustment note is required/);
+  const preview = previewInventoryAdjustment(row, '11', {reason: ' count ', note: ' Physical count check ', reference: ' COUNT-001 '});
   assert.equal(preview.reason, 'count');
-  assert.equal(preview.note, '实盘核对');
+  assert.equal(preview.note, 'Physical count check');
   assert.equal(preview.reference, 'COUNT-001');
   assert.equal(preview.before, 10);
   assert.equal(preview.after, 11);
@@ -33,8 +33,8 @@ test('inventory adjustment rejects excessive lengths and control characters with
   assert.throws(() => previewInventoryAdjustment(row, 11, {reason: 'count', note: 'x'.repeat(501)}), /500/);
   assert.throws(() => previewInventoryAdjustment(row, 11, {reason: 'count', reference: 'x'.repeat(121)}), /120/);
   for (const control of ['\n', '\t', '\u0000', '\u007f', '\u0085', '\u202e', '\u2066']) {
-    assert.throws(() => previewInventoryAdjustment(row, 11, {reason: 'count', note: `${control}text`}), /控制字符/);
-    assert.throws(() => previewInventoryAdjustment(row, 11, {reason: 'count', reference: `REF${control}`}), /控制字符/);
+    assert.throws(() => previewInventoryAdjustment(row, 11, {reason: 'count', note: `${control}text`}), /control characters/);
+    assert.throws(() => previewInventoryAdjustment(row, 11, {reason: 'count', reference: `REF${control}`}), /control characters/);
   }
   assert.doesNotThrow(() => previewInventoryAdjustment(row, 11, {reason: 'other', note: '中'.repeat(500), reference: 'R'.repeat(120)}));
 });
@@ -82,23 +82,23 @@ test('same-type adjustments update only owned fields and clear omitted prior not
 test('another Custom Type is blocked both at preview and at confirmation and is never replaced', () => {
   const row = entry({type: {id: otherType}, fields: {businessTag: 'preserve'}});
   const original = structuredClone(row);
-  assert.match(inventoryAdjustmentBlock(row)!, /其他 Custom Type/);
-  assert.throws(() => previewInventoryAdjustment(row, 11, {reason: 'count'}), /其他 Custom Type/);
+  assert.match(inventoryAdjustmentBlock(row)!, /another Custom Type/);
+  assert.throws(() => previewInventoryAdjustment(row, 11, {reason: 'count'}), /another Custom Type/);
   const validPreview = previewInventoryAdjustment(entry(), 11, {reason: 'count'});
-  assert.throws(() => buildInventoryAdjustment(row, validPreview, at), /其他 Custom Type/);
-  assert.throws(() => previewInventoryAdjustment(entry({type: {}, fields: {}}), 11, {reason: 'count'}), /其他 Custom Type/);
+  assert.throws(() => buildInventoryAdjustment(row, validPreview, at), /another Custom Type/);
+  assert.throws(() => previewInventoryAdjustment(entry({type: {}, fields: {}}), 11, {reason: 'count'}), /another Custom Type/);
   assert.deepEqual(row, original);
 });
 
 test('unchanged quantities, stale previews and invalid timestamps cannot create adjustment records', () => {
   const row = entry();
-  assert.throws(() => previewInventoryAdjustment(row, '10', {reason: 'count'}), /没有变化/);
+  assert.throws(() => previewInventoryAdjustment(row, '10', {reason: 'count'}), /unchanged/);
   const preview = previewInventoryAdjustment(row, 11, {reason: 'reconcile'});
-  assert.throws(() => buildInventoryAdjustment({...row, version: 8}, preview, at), /重新预览/);
-  assert.throws(() => buildInventoryAdjustment({...row, quantityOnStock: 9}, preview, at), /重新预览/);
+  assert.throws(() => buildInventoryAdjustment({...row, version: 8}, preview, at), /Review the adjustment again/);
+  assert.throws(() => buildInventoryAdjustment({...row, quantityOnStock: 9}, preview, at), /Review the adjustment again/);
   // After an uncertain request has already applied, re-reading 11 cannot repeat the same adjustment.
-  assert.throws(() => previewInventoryAdjustment({...row, version: 8, quantityOnStock: 11}, 11, {reason: 'reconcile'}), /没有变化/);
-  assert.throws(() => buildInventoryAdjustment(row, preview, new Date('invalid')), /时间无效/);
+  assert.throws(() => previewInventoryAdjustment({...row, version: 8, quantityOnStock: 11}, 11, {reason: 'reconcile'}), /unchanged/);
+  assert.throws(() => buildInventoryAdjustment(row, preview, new Date('invalid')), /timestamp is invalid/);
 });
 
 test('latest adjustment reads only this Custom Type and does not fabricate a ledger from unrelated fields', () => {
@@ -106,7 +106,7 @@ test('latest adjustment reads only this Custom Type and does not fabricate a led
     rwAdjustmentReason: 'return', rwAdjustmentAt: at.toISOString(), rwAdjustmentBefore: 9, rwAdjustmentAfter: 10,
     rwAdjustmentReference: 'RMA-1', unrelated: {private: 'not-displayed'},
   }});
-  assert.deepEqual(latestInventoryAdjustment(row), {reason: '退货入库', at: at.toISOString(), before: 9, after: 10, note: '', reference: 'RMA-1'});
+  assert.deepEqual(latestInventoryAdjustment(row), {reason: 'Customer return', at: at.toISOString(), before: 9, after: 10, note: '', reference: 'RMA-1'});
   assert.equal(latestInventoryAdjustment(entry({type: {id: otherType}, fields: row.custom!.fields})), undefined);
   assert.equal(latestInventoryAdjustment(entry()), undefined);
 });
@@ -140,7 +140,7 @@ test('operator policy derives HK Property Admin vs Global Admin per-channel writ
   // Step 7: Global Admin sees HK local cocktail stock as strictly read-only
   const globalOnHk = resolveInventoryRowWritePolicy({sku: 'PROP-HK-COCKTAIL-006', supplyChannel: {obj: {key: 'rw-hotel-hk'}}}, globalPolicy);
   assert.equal(globalOnHk.canManualAdjust, false);
-  assert.match(globalOnHk.blockReason!, /Global Admin 仅可查看/);
+  assert.match(globalOnHk.blockReason!, /Global Admin view only/);
 
   // Step 6: Deterministic simulated WMS targets match target topology deltas (8->12, 14->16, 20->24)
   assert.equal(computeSimulatedWmsTarget('rw-warehouse-asia', 8), 12);
@@ -173,13 +173,13 @@ test('operator policy derives HK Property Admin vs Global Admin per-channel writ
   assert.equal(resolveAdjustedStockQuantity(18, 'add', '5'), 23);
   assert.equal(resolveAdjustedStockQuantity(18, 'deduct', '4'), 14);
   assert.equal(resolveAdjustedStockQuantity(18, 'set', '10'), 10);
-  assert.throws(() => resolveAdjustedStockQuantity(5, 'deduct', '6'), /不能超过当前在库量/);
+  assert.throws(() => resolveAdjustedStockQuantity(5, 'deduct', '6'), /cannot exceed current on-hand stock/);
 
   // Munich Property Admin role override & WMS workflow channel bypass prevention (Step 7)
   const switchedMunich = resolveInventoryOperatorPolicy({isProjectAdmin: true, roleOverride: 'munich-property'});
   assert.equal(switchedMunich.activeRoleView, 'munich-property');
   assert.deepEqual(switchedMunich.editableChannelKeys, ['rw-hotel-munich']);
   assert.doesNotThrow(() => assertWmsWorkflowChannelPolicy({sku: 'PROP-MUC-MERCH-001', supplyChannel: {obj: {key: 'rw-hotel-munich'}}}, switchedMunich));
-  assert.throws(() => assertWmsWorkflowChannelPolicy({sku: 'PROP-HK-COCKTAIL-006', supplyChannel: {obj: {key: 'rw-hotel-hk'}}}, globalPolicy), /不可由 Global Admin 执行盘点或调拨/);
-  assert.throws(() => assertWmsWorkflowChannelPolicy({sku: 'RW-GLB-CANDLE-001', supplyChannel: {obj: {key: 'rw-warehouse-asia'}}}, hkPolicy), /不可由 HK Property Admin/);
+  assert.throws(() => assertWmsWorkflowChannelPolicy({sku: 'PROP-HK-COCKTAIL-006', supplyChannel: {obj: {key: 'rw-hotel-hk'}}}, globalPolicy), /cannot be counted or transferred by Global Admin/);
+  assert.throws(() => assertWmsWorkflowChannelPolicy({sku: 'RW-GLB-CANDLE-001', supplyChannel: {obj: {key: 'rw-warehouse-asia'}}}, hkPolicy), /cannot be counted or transferred by HK Property Admin/);
 });

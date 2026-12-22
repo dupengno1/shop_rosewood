@@ -46,6 +46,35 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const ELIGIBLE_FULFILMENT_METHODS = ['HomeDelivery', 'ClickAndCollect', 'DigitalDelivery'] as const;
 export type FulfilmentMethodKey = typeof ELIGIBLE_FULFILMENT_METHODS[number];
 
+export const FULFILMENT_METHOD_LABELS: Record<FulfilmentMethodKey, string> = {
+  HomeDelivery: 'Home Delivery',
+  ClickAndCollect: 'Click & Collect',
+  DigitalDelivery: 'Digital Delivery',
+};
+
+const PRODUCT_TYPE_LABELS: Record<string, string> = {
+  'rw-general-merchandise': 'General Merchandise',
+  'rw-perishable': 'Perishables (Daily Quota)',
+  'rw-gift-card': 'Gift Card',
+  'rw-shop': 'Boutique Merchandise',
+};
+
+export function formatFulfilmentMethodLabel(method: string): string {
+  return (FULFILMENT_METHOD_LABELS as Record<string, string>)[method] || method;
+}
+
+export function formatProductTypeLabel(
+  rawKeyOrName?: string | null,
+  meta?: Pick<ProductGovernanceMeta, 'isPerishable' | 'isGiftCard'> | null,
+): string {
+  const cleaned = typeof rawKeyOrName === 'string' ? rawKeyOrName.trim() : '';
+  if (cleaned && PRODUCT_TYPE_LABELS[cleaned]) return PRODUCT_TYPE_LABELS[cleaned];
+  if (cleaned && !uuid.test(cleaned)) return cleaned;
+  if (meta?.isPerishable) return PRODUCT_TYPE_LABELS['rw-perishable'];
+  if (meta?.isGiftCard) return PRODUCT_TYPE_LABELS['rw-gift-card'];
+  return PRODUCT_TYPE_LABELS['rw-general-merchandise'];
+}
+
 export const PROPERTY_SKU_PREFIXES: Record<string, string[]> = {
   'rosewood-hk': ['PROP-HK-', 'rw-hk-'],
   'rosewood-munich': ['PROP-MUC-'],
@@ -184,7 +213,7 @@ export function resolveProductEditPermissions(
         canPublish: grants.canPublish || grants.canManage,
         canEditPerishableQuota: meta.isPerishable && grants.canManage,
         canToggleCuratedAssortment: false,
-        governanceBanner: `${policy?.roleLabel || 'Property Admin'} 本地专属商品治理模式：您可自主维护本酒店专属商品的详情、SKU 可用履约方式、本地价格${meta.isPerishable ? '、每日商品配额（Product Quota）' : '与自有库存'}及发布状态。`,
+        governanceBanner: `${policy?.roleLabel || 'Property Admin'} — Property-exclusive owner mode: You can manage staged product details, eligible SKU fulfilment methods, local prices${meta.isPerishable ? ', daily preparation quotas (Product Quota),' : ', property storeroom stock,'} and publication for this item.`,
       };
     }
     if (isOtherHotelProduct) {
@@ -199,7 +228,7 @@ export function resolveProductEditPermissions(
         canPublish: false,
         canEditPerishableQuota: false,
         canToggleCuratedAssortment: false,
-        governanceBanner: `${policy?.roleLabel || 'Property Admin'} 跨店隔离保护：此商品归属其他酒店（${meta.ownerStoreKey || 'other property'}），当前角色无权修改或上架。`,
+        governanceBanner: `${policy?.roleLabel || 'Property Admin'} — Cross-property isolation: This product belongs to ${meta.ownerStoreKey || 'another property'} and cannot be modified or listed by your property.`,
       };
     }
     return {
@@ -213,7 +242,7 @@ export function resolveProductEditPermissions(
       canPublish: false,
       canEditPerishableQuota: false,
       canToggleCuratedAssortment: grants.canManage && Boolean(product.masterData?.published),
-      governanceBanner: `${policy?.roleLabel || 'Property Admin'} 只读治理模式（仅拥有只读查看权限）：全球商品详情、履约方式、商务价格、促销与发布均为只读状态，酒店分站无法覆盖或篡改全球主数据；可下方手动勾选是否纳入本站精选目录。`,
+      governanceBanner: `${policy?.roleLabel || 'Property Admin'} — Read-only governance mode: Global product details, fulfilment methods, commercial prices, promotions, and publication are centrally managed and read-only. You may include or remove this SKU in your property's curated selection below.`,
     };
   }
 
@@ -230,7 +259,7 @@ export function resolveProductEditPermissions(
       canPublish: false,
       canEditPerishableQuota: false,
       canToggleCuratedAssortment: false,
-      governanceBanner: `Global Admin 只读边界：此酒店专属商品归属 ${meta.ownerStoreKey || 'property-exclusive'}，仅归属酒店管理员可维护主档、价格、配额与本地库存。`,
+      governanceBanner: `Global Admin — Property-exclusive boundary: This local product belongs to ${meta.ownerStoreKey || 'a hotel property'}. Master data, local pricing, daily quotas, and hotel storeroom stock are maintained exclusively by the owning Property Admin.`,
     };
   }
 

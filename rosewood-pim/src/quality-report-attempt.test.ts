@@ -28,7 +28,7 @@ test('lost response survives reopen and recovers original key with GET, never a 
   const local=memory(),server=fixture();server.lose();
   await assert.rejects(saveQualityReport(server.api,local.store,'project-a',snapshot,{newKey:()=>reportId}));
   assert.equal(pendingQualityReport(local.store,'project-a'),reportId);assert.deepEqual([...local.values.values()],[reportId]);
-  await assert.rejects(saveQualityReport(server.api,local.store,'project-a',snapshot,{newKey:()=>productId}),/原报告/);
+  await assert.rejects(saveQualityReport(server.api,local.store,'project-a',snapshot,{newKey:()=>productId}),/pending report/);
   assert.equal(server.writes().length,1);
   const reopenedStore:ReportMarkerStore={...local.store};
   assert.equal((await recoverQualityReport(server.api,reopenedStore,'project-a'))?.key,reportId);
@@ -51,7 +51,7 @@ test('404 and invalid reports retain recovery marker; project markers are isolat
   const saved=server.records.get(reportId)!;server.records.delete(reportId);
   assert.equal(await recoverQualityReport(server.api,local.store,'project-a'),undefined);assert.equal(pendingQualityReport(local.store,'project-a'),reportId);
   server.records.set(reportId,{...saved,value:{...saved.value,ruleVersion:'unknown' as 'catalog-basic-v1'}});
-  await assert.rejects(recoverQualityReport(server.api,local.store,'project-a'),/报告格式/);assert.equal(pendingQualityReport(local.store,'project-a'),reportId);assert.equal(server.writes().length,1);
+  await assert.rejects(recoverQualityReport(server.api,local.store,'project-a'),/quality report format/);assert.equal(pendingQualityReport(local.store,'project-a'),reportId);assert.equal(server.writes().length,1);
 });
 
 test('only definite rejection releases the create marker; conflict and uncertain outcomes remain pending',async()=>{
@@ -74,6 +74,6 @@ test('another in-flight response cannot clear a changed recovery marker',async()
   const api:OperationApi=async<T,>(path:string,payload?:unknown):Promise<T>=>{
     const result=await server.api<T>(path,payload);if(payload)local.values.set([...local.values.keys()][0],productId);return result;
   };
-  await assert.rejects(saveQualityReport(api,local.store,'project-a',snapshot,{newKey:()=>reportId}),/标识已变化/);
+  await assert.rejects(saveQualityReport(api,local.store,'project-a',snapshot,{newKey:()=>reportId}),/recovery marker changed/);
   assert.equal(pendingQualityReport(local.store,'project-a'),productId);assert.equal(server.writes().length,1);
 });

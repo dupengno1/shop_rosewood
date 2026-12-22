@@ -133,7 +133,7 @@ test('inventory reads and adjustments require assigned Supply Channel and select
 });
 test('pending or malformed workflow receipt prevents direct inventory correction',async t=>{
   const {service,state}=setup(t);state.inventory.custom={type:{id:'unknown'},fields:{rwWorkflowReceipt:'pending'}};
-  await assert.rejects(service(editor,'POST','/v1/stores/hotel-one/inventory/inventory-1/adjust',{version:1,quantity:6,reason:'count'}),/库存/);assert.equal(state.writes,0);
+  await assert.rejects(service(editor,'POST','/v1/stores/hotel-one/inventory/inventory-1/adjust',{version:1,quantity:6,reason:'count'}),/workflow receipt/i);assert.equal(state.writes,0);
 });
 test('pending inventory intent blocks before a workflow marker exists',async t=>{
   const {service,state}=setup(t);state.pendingIntent=true;

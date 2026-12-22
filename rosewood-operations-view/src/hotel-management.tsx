@@ -62,7 +62,7 @@ export default function HotelManagement(){
   return <React.Fragment><main style={{padding:24,maxWidth:1040,lineHeight:1.6}}>
     <h1>Rosewood Hong Kong · Property Catalog &amp; Local Inventory Governance</h1>
     <p>Development Project: {context?.project||'Connecting…'} · {context?.userId}</p>
-    <p style={{fontSize:13,background:'#f6f3ee',padding:'10px 14px',borderRadius:6}}><strong>commercetools OOTB-First Mode:</strong> Steps 1–3 &amp; 5 run directly in native Merchant Center (Global Admin publishes global products &amp; promotions; HK Property Admin views global items read-only and assigns SKUs to <code>rosewood-hk-curated</code> via native Product Selections). Use Section 2 below for Step 4 (<code>{context?.newLocalSkuPrefix||'PROP-HK-'}*</code> exclusive product creation) and Section 3 for Step 7 (audited HK local stock adjustment, read-only for Global Admin).</p>
+    <p style={{fontSize:13,background:'#f6f3ee',padding:'10px 14px',borderRadius:6}}><strong>commercetools OOTB-First Mode:</strong> Global catalog governance and curated selection opt-in run directly in native Merchant Center (Global Admin publishes global products and promotions; HK Property Admin views global items read-only and assigns SKUs to <code>rosewood-hk-curated</code>). Use the Property Exclusive Product and Hotel Storeroom Stock controls below for property-owned merchandise (<code>{context?.newLocalSkuPrefix||'PROP-HK-'}*</code>) and audited local stock adjustments.</p>
     {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
     {!context?<button disabled={busy} onClick={()=>void run(async()=>{const value=await api<Context>('/v1/context');setContext(value);setStore(value.stores[0]||'');if(value.newLocalSkuPrefix)setLocalSku(value.newLocalSkuPrefix);})}>Connect</button>:<>
       <label>Store <select value={store} disabled={busy||Boolean(preview)} onChange={event=>{setStore(event.target.value);clear();}}>{context.stores.map(value=><option key={value}>{value}</option>)}</select></label>
@@ -85,7 +85,7 @@ export default function HotelManagement(){
         </>}
         {can('publish')&&<button onClick={()=>void run(async()=>{const review=await api<any>(`${root}/products/${productId}/publication-review`);setPublication(review);})}>Review full publication</button>}
       </fieldset>
-      {can('local-product-manage')&&<fieldset disabled={busy||Boolean(preview)}><legend>2. Step 4 · Create HK property-exclusive local product ({context.newLocalSkuPrefix||'PROP-HK-'} prefix enforced)</legend>
+      {can('local-product-manage')&&<fieldset disabled={busy||Boolean(preview)}><legend>2. Create property-exclusive local product ({context.newLocalSkuPrefix||'PROP-HK-'} prefix enforced)</legend>
         <p><button type="button" onClick={fillHkCocktailPreset}>Pre-fill HK DarkSide Bottled Cocktail Demo</button>{' '}
           <button type="button" onClick={fillHkPerishablePreset}>Pre-fill HK Butterfly Patisserie Tart (Perishable Quota)</button></p>
         <p><label>Product Type <select value={localProductType} onChange={e=>{

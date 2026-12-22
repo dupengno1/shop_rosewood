@@ -9,7 +9,7 @@ import SecondaryButton from '@commercetools-uikit/secondary-button';
 import {ContentNotification} from '@commercetools-uikit/notifications';
 import {useCommerceApi,type Product} from './api';
 import {errorMessage} from './domain';
-import {Notice,Section,NativeLink} from './shared';
+import {CodeBadge,Notice,Section,NativeLink,StatusPill} from './shared';
 import {B2B_PROPERTY_PRICE_TABLES,planB2bPriceUpsert,planPriceChange,productPriceRows} from './price-management';
 
 type CustomerGroupRow={id:string;key?:string;name?:string};
@@ -116,21 +116,23 @@ export default function PricePanel({product,canManage,canManageB2b=false,nativeU
   }catch(e){setError(errorMessage(e));setNeedsReload(true);setPreview(undefined);}
   finally{saving.current=false;setBusy(false);onBusyChange(false);}
  }
- return <Section title="Price Management">
+ return <Section title="Price Management" subtitle="Embedded B2C retail prices and dated B2B property replenishment price schedules" badge={<StatusPill label={canManage?'Editable':'Read-Only'} tone={canManage?'success':'neutral'}/>} actions={<NativeLink label={standalone?'Open native Standalone Prices':'Open native product pricing'} url={nativeUrl}/>}>
   <Text.Body>Prices belong to the shared Project product. Review currency, country, distribution channel, customer group and validity before changing an amount.</Text.Body>
-  <NativeLink label={standalone?'Open native Standalone Prices':'Open native product pricing'} url={nativeUrl}/>
   <Notice error={error} message={message}/>
   {standalone?<ContentNotification type="info">This product uses Standalone Prices. Review and manage its SKU prices in the native price area; embedded prices below are not the selling price source.</ContentNotification>:<Text.Detail>Editing here saves staged prices only. Adding or removing scopes, tiered, discounted, custom and high-precision prices uses native pricing.</Text.Detail>}
   {!canManage&&<Text.Detail>Read-only access. The separate Price Editing permission is required to save a price.</Text.Detail>}
   <Spacings.Inline><SelectField title="Currency" name="price-currency" value={currency} options={[{value:'all',label:'All currencies'},...[...new Set(rows.map(row=>row.currency))].map(value=>({value,label:value}))]} onChange={event=>setCurrency(String(event.target.value))}/><SecondaryButton label="Refresh prices / Verify result" isDisabled={busy||disabled} onClick={()=>void reload()}/></Spacings.Inline>
-  {rows.length?<div style={{overflowX:'auto'}}><DataTable isCondensed rows={rows.filter(row=>currency==='all'||row.currency===currency)} columns={[{key:'sku',label:'SKU'},{key:'amount',label:'Staged amount'},{key:'currency',label:'Currency'},{key:'country',label:'Country'},{key:'channel',label:'Distribution channel'},{key:'group',label:'Customer group'},{key:'validity',label:'Validity'},{key:'edit',label:'Action'}]} itemRenderer={(row,column)=>column.key==='edit'?<SecondaryButton label="Edit amount" isDisabled={standalone||!canManage||busy||disabled||needsReload||Boolean(row.issue)} onClick={()=>{setSelected(row.id);setAmount(row.amount);setPreview(undefined);setError('');setMessage('');}}/>:String(row[column.key as 'sku'|'amount'|'currency'|'country'|'channel'|'group'|'validity'])}/></div>:<Text.Detail>No embedded prices are present in the staged product.</Text.Detail>}
+  {rows.length?<div style={{overflowX:'auto'}}><DataTable isCondensed rows={rows.filter(row=>currency==='all'||row.currency===currency)} columns={[{key:'sku',label:'SKU'},{key:'tier',label:'Segment'},{key:'amount',label:'Staged amount'},{key:'currency',label:'Currency'},{key:'country',label:'Country'},{key:'channel',label:'Distribution channel'},{key:'group',label:'Customer group'},{key:'validity',label:'Validity'},{key:'edit',label:'Action'}]} itemRenderer={(row,column)=>column.key==='edit'?<SecondaryButton label="Edit amount" isDisabled={standalone||!canManage||busy||disabled||needsReload||Boolean(row.issue)} onClick={()=>{setSelected(row.id);setAmount(row.amount);setPreview(undefined);setError('');setMessage('');}}/>:column.key==='sku'?<CodeBadge>{row.sku}</CodeBadge>:column.key==='tier'?<StatusPill label={row.price.customerGroup?.id?'B2B Property':'B2C Retail'} tone={row.price.customerGroup?.id?'brand':'info'}/>:String(row[column.key as 'amount'|'currency'|'country'|'channel'|'group'|'validity'])}/></div>:<Text.Detail>No embedded prices are present in the staged product.</Text.Detail>}
   {chosen&&!standalone&&<Spacings.Stack scale="m"><Text.Body>{chosen.sku} · {chosen.currency} · {chosen.country} · {chosen.channel} · {chosen.group} · {chosen.validity}</Text.Body><TextField name="price-amount" title={`New amount (${chosen.currency})`} value={amount} isDisabled={busy||disabled||Boolean(preview)} onChange={event=>{setAmount(event.target.value);setPreview(undefined);}}/>
    {preview?<React.Fragment><ContentNotification type="warning">Save {preview.row.amount} → {preview.newAmount} {preview.row.currency} to staged product version {preview.version}. The scope and validity above are preserved. Publication is a separate step and includes all staged product changes.</ContentNotification><Spacings.Inline><PrimaryButton label="Confirm staged price" isDisabled={!canManage||busy||disabled||needsReload} onClick={()=>void save()}/><SecondaryButton label="Cancel price review" isDisabled={busy} onClick={()=>setPreview(undefined)}/></Spacings.Inline></React.Fragment>:<PrimaryButton label="Review price change" isDisabled={!canManage||busy||disabled||needsReload} onClick={review}/>}
   </Spacings.Stack>}
   {needsReload&&<ContentNotification type="warning">The write was not confirmed or the version changed. Refresh to verify the current price before another attempt; no automatic retry is performed.</ContentNotification>}
-  {canManageB2b&&!standalone&&<Spacings.Stack scale="m">
-   <Text.Subheadline as="h5">B2B Property Replenishment Price Table (Effective Dates · Req 006)</Text.Subheadline>
-   <Text.Detail>Global Admin maintains separate B2B replenishment prices per hotel property (via Customer Group + rw-dist-b2b) with non-overlapping effective start and end dates.</Text.Detail>
+  {canManageB2b&&!standalone&&<div style={{padding:'14px 16px',background:'#f9fafb',border:'1px solid #eaecf0',borderRadius:8}}><Spacings.Stack scale="m">
+   <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',flexWrap:'wrap',gap:8}}>
+    <Text.Subheadline as="h5">B2B Property Replenishment Price Schedule</Text.Subheadline>
+    <StatusPill label="Global Admin Exclusive" tone="brand"/>
+   </div>
+   <Text.Detail>Maintain dated B2B replenishment prices per hotel property (Customer Group + rw-dist-b2b) with non-overlapping effective start and end dates.</Text.Detail>
    {!b2bOpen?<SecondaryButton label="Manage B2B Property Prices (Valid From / Until)" isDisabled={busy||disabled||needsReload} onClick={()=>void openB2bEditor()}/>:<Spacings.Stack scale="s">
     <Spacings.Inline>
      <SelectField title="Variant SKU" name="b2b-variant" value={b2bVariantId||String(stagedVariants[0]?.id||'')} options={stagedVariants.map(v=>({value:String(v.id),label:v.sku||`Variant ${v.id}`}))} isDisabled={busy||disabled||Boolean(b2bPreview)} onChange={e=>{setB2bVariantId(String(e.target.value));setB2bPreview(undefined);}}/>
@@ -168,6 +170,6 @@ export default function PricePanel({product,canManage,canManageB2b=false,nativeU
      <Spacings.Inline><PrimaryButton label="Confirm staged B2B price" isDisabled={busy||disabled||needsReload} onClick={()=>void saveB2b()}/><SecondaryButton label="Cancel B2B review" isDisabled={busy} onClick={()=>setB2bPreview(undefined)}/></Spacings.Inline>
     </React.Fragment>:<Spacings.Inline><PrimaryButton label="Review B2B dated price" isDisabled={busy||disabled||needsReload} onClick={reviewB2b}/><SecondaryButton label="Close B2B editor" isDisabled={busy} onClick={()=>{setB2bOpen(false);setB2bPreview(undefined);}}/></Spacings.Inline>}
    </Spacings.Stack>}
-  </Spacings.Stack>}
+  </Spacings.Stack></div>}
  </Section>;
 }

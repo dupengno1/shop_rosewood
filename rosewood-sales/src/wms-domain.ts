@@ -15,100 +15,100 @@ export type QuantityAction={action:'addQuantity'|'removeQuantity'|'changeQuantit
 export type WmsEffect={inventory:Inventory;action:QuantityAction;after:number;next:WmsValue;label:string};
 
 export function wmsText(value:string,label:string,maximum=500,required=false):string{
-  if(typeof value!=='string'||/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(value))throw new Error(`${label}不能包含控制字符或换行。`);
+  if(typeof value!=='string'||/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(value))throw new Error(`${label} must not contain control characters or line breaks.`);
   const result=value.trim();
-  if(required&&!result)throw new Error(`请填写${label}。`);
-  if(result.length>maximum)throw new Error(`${label}最多 ${maximum} 个字符。`);
+  if(required&&!result)throw new Error(`${label} is required.`);
+  if(result.length>maximum)throw new Error(`${label} must not exceed ${maximum} characters.`);
   return result;
 }
 export function stockNumber(value:string|number,positive=false):number{
-  if(typeof value==='string'&&!/^\d+$/.test(value.trim()))throw new Error('数量必须为非负整数。');
+  if(typeof value==='string'&&!/^\d+$/.test(value.trim()))throw new Error('Quantity must be a non-negative whole number.');
   const number=typeof value==='string'?Number(value.trim()):value;
-  if(!Number.isSafeInteger(number)||number<0||(positive&&number===0))throw new Error(positive?'数量必须为大于零的安全整数。':'数量必须为非负安全整数。');
+  if(!Number.isSafeInteger(number)||number<0||(positive&&number===0))throw new Error(positive?'Quantity must be a positive safe integer.':'Quantity must be a non-negative safe integer.');
   return number;
 }
 export function stockSnapshot(entry:Inventory):StockSnapshot{
-  if(!/^[0-9a-f-]{36}$/i.test(entry.id)||!entry.sku?.trim()||!Number.isSafeInteger(entry.version)||entry.version<1)throw new Error('库存记录身份或版本无效，请重新读取。');
-  if(!Number.isSafeInteger(entry.quantityOnStock)||!Number.isSafeInteger(entry.availableQuantity))throw new Error('库存数量无效，不能执行仓储操作。');
+  if(!/^[0-9a-f-]{36}$/i.test(entry.id)||!entry.sku?.trim()||!Number.isSafeInteger(entry.version)||entry.version<1)throw new Error('Inventory record identity or version is invalid; reload first.');
+  if(!Number.isSafeInteger(entry.quantityOnStock)||!Number.isSafeInteger(entry.availableQuantity))throw new Error('Inventory quantities are invalid for warehouse operations.');
   return {id:entry.id,sku:entry.sku,version:entry.version,quantity:entry.quantityOnStock,available:entry.availableQuantity,
-    ...(entry.supplyChannel?.id?{channelId:entry.supplyChannel.id}:{}),channelLabel:entry.supplyChannel?.obj?.key||entry.supplyChannel?.id||'无 Supply Channel'};
+    ...(entry.supplyChannel?.id?{channelId:entry.supplyChannel.id}:{}),channelLabel:entry.supplyChannel?.obj?.key||entry.supplyChannel?.id||'No Supply Channel'};
 }
 function assertEditable(entry:Inventory){
   stockSnapshot(entry);
   const block=inventoryAdjustmentBlock(entry);if(block)throw new Error(block);
-  if(entry.quantityOnStock<0)throw new Error('源库存或目标库存为负，先核对异常后再操作。');
+  if(entry.quantityOnStock<0)throw new Error('Source or destination stock is negative; reconcile anomalies before proceeding.');
 }
 function sameTarget(entry:Inventory,snapshot:StockSnapshot){
   assertEditable(entry);
-  if(entry.id!==snapshot.id||entry.sku!==snapshot.sku||(entry.supplyChannel?.id||'')!==(snapshot.channelId||''))throw new Error('库存的 SKU 或 Supply Channel 已变化，请核对单据。');
+  if(entry.id!==snapshot.id||entry.sku!==snapshot.sku||(entry.supplyChannel?.id||'')!==(snapshot.channelId||''))throw new Error('Inventory SKU or Supply Channel changed; reconcile the document first.');
 }
 function stamp(value:WmsValue,action:string,note:string,quantity?:number):WmsHistory[]{
   return [...value.history,{at:new Date().toISOString(),action,note,...(quantity!==undefined?{quantity}:{})}];
 }
 export function newTransfer(source:Inventory,destination:Inventory,quantity:string,reason:string,reference:string):WmsValue{
   assertEditable(source);assertEditable(destination);
-  if(source.id===destination.id)throw new Error('源库存和目的库存必须不同。');
-  if(source.sku!==destination.sku)throw new Error('调拨只能使用相同 SKU。');
-  if(!source.supplyChannel?.id||!destination.supplyChannel?.id||source.supplyChannel.id===destination.supplyChannel.id)throw new Error('调拨两端必须为不同且明确的 Supply Channel。');
+  if(source.id===destination.id)throw new Error('Source and destination inventory entries must be different.');
+  if(source.sku!==destination.sku)throw new Error('Transfers require matching SKUs.');
+  if(!source.supplyChannel?.id||!destination.supplyChannel?.id||source.supplyChannel.id===destination.supplyChannel.id)throw new Error('Transfer endpoints must belong to distinct explicit Supply Channels.');
   const planned=stockNumber(quantity,true);
-  if(planned>source.quantityOnStock||planned>source.availableQuantity)throw new Error('源仓可用库存不足，不能创建此数量的调拨。');
-  return {schemaVersion:1,type:'transfer',status:'planned',sku:source.sku,reason:wmsText(reason,'调拨原因',500,true),reference:wmsText(reference,'关联单据',120),createdAt:new Date().toISOString(),
+  if(planned>source.quantityOnStock||planned>source.availableQuantity)throw new Error('Insufficient available stock in source warehouse for this transfer.');
+  return {schemaVersion:1,type:'transfer',status:'planned',sku:source.sku,reason:wmsText(reason,'Transfer reason',500,true),reference:wmsText(reference,'Reference number',120),createdAt:new Date().toISOString(),
     source:stockSnapshot(source),destination:stockSnapshot(destination),planned,dispatched:0,received:0,history:[]};
 }
 export function newCount(entry:Inventory,counted:string,reason:string,reference:string):WmsValue{
   assertEditable(entry);
-  return {schemaVersion:1,type:'count',status:'counted',sku:entry.sku,reason:wmsText(reason,'盘点原因',500,true),reference:wmsText(reference,'关联单据',120),createdAt:new Date().toISOString(),
+  return {schemaVersion:1,type:'count',status:'counted',sku:entry.sku,reason:wmsText(reason,'Count reason',500,true),reference:wmsText(reference,'Reference number',120),createdAt:new Date().toISOString(),
     source:stockSnapshot(entry),planned:0,dispatched:0,received:0,counted:stockNumber(counted),history:[]};
 }
 export function reviewCount(value:WmsValue):WmsValue{
-  if(value.type!=='count'||value.status!=='counted')throw new Error('只有已录入的盘点单可以复核。');
+  if(value.type!=='count'||value.status!=='counted')throw new Error('Only a newly recorded count document can be reviewed.');
   stockNumber(value.counted!);
-  return {...value,status:'reviewed',history:stamp(value,'review','已复核 CT 销售库存盘点值；不代表物理实物总量。')};
+  return {...value,status:'reviewed',history:stamp(value,'review','Reviewed commercetools sellable inventory count; does not represent physical bin total.')};
 }
 export function dispatchTransfer(value:WmsValue,entry:Inventory):WmsEffect{
-  if(value.type!=='transfer'||value.status!=='planned'||value.dispatched!==0)throw new Error('此调拨单不能再次发出。');
+  if(value.type!=='transfer'||value.status!=='planned'||value.dispatched!==0)throw new Error('This transfer document cannot be dispatched again.');
   sameTarget(entry,value.source);
   const quantity=stockNumber(value.planned,true);
-  if(quantity>entry.quantityOnStock||quantity>entry.availableQuantity)throw new Error('源仓可用库存不足，请调整计划或核对库存。');
-  const next={...value,status:'in_transit',dispatched:quantity,history:stamp(value,'dispatch','已从源仓发出，目的仓尚未收货。',quantity)};
-  return {inventory:entry,action:{action:'removeQuantity',quantity},after:stockNumber(entry.quantityOnStock-quantity),next,label:'确认发出并扣减源仓'};
+  if(quantity>entry.quantityOnStock||quantity>entry.availableQuantity)throw new Error('Insufficient available stock in source warehouse; revise plan or recheck stock.');
+  const next={...value,status:'in_transit',dispatched:quantity,history:stamp(value,'dispatch','Dispatched from source warehouse; awaiting destination receipt.',quantity)};
+  return {inventory:entry,action:{action:'removeQuantity',quantity},after:stockNumber(entry.quantityOnStock-quantity),next,label:'Confirm Dispatch & Deduct Source'};
 }
 export function receiveTransfer(value:WmsValue,entry:Inventory,input:string):WmsEffect{
-  if(value.type!=='transfer'||value.status!=='in_transit'||!value.destination)throw new Error('只有在途调拨可以收货。');
+  if(value.type!=='transfer'||value.status!=='in_transit'||!value.destination)throw new Error('Only an in-transit transfer can receive stock.');
   sameTarget(entry,value.destination);
   const quantity=stockNumber(input,true),remaining=stockNumber(value.dispatched)-stockNumber(value.received);
-  if(quantity>remaining)throw new Error('本次收货不能超过剩余在途数量。');
+  if(quantity>remaining)throw new Error('Received quantity cannot exceed remaining in-transit balance.');
   const received=stockNumber(value.received+quantity),after=stockNumber(entry.quantityOnStock+quantity);
-  const next={...value,received,status:received===value.dispatched?'received':'in_transit',history:stamp(value,'receive','按实际收货增加目的仓；未收部分继续在途。',quantity)};
-  return {inventory:entry,action:{action:'addQuantity',quantity},after,next,label:'确认收货并增加目的仓'};
+  const next={...value,received,status:received===value.dispatched?'received':'in_transit',history:stamp(value,'receive','Incremented destination stock by actual receipt; remaining units stay in transit.',quantity)};
+  return {inventory:entry,action:{action:'addQuantity',quantity},after,next,label:'Confirm Receipt & Increment Destination'};
 }
 export function applyCount(value:WmsValue,entry:Inventory):WmsEffect{
-  if(value.type!=='count'||value.status!=='reviewed')throw new Error('盘点单必须先复核，再确认过账。');
+  if(value.type!=='count'||value.status!=='reviewed')throw new Error('Count document must be reviewed before posting variance.');
   sameTarget(entry,value.source);
-  if(entry.version!==value.source.version||entry.quantityOnStock!==value.source.quantity)throw new Error('盘点快照后库存已变化，不能覆盖。请重新读取库存并重新录入盘点单。');
+  if(entry.version!==value.source.version||entry.quantityOnStock!==value.source.quantity)throw new Error('Inventory changed after count snapshot; overwrite blocked. Reload stock and record a new count.');
   const after=stockNumber(value.counted!);
-  if(after===entry.quantityOnStock)throw new Error('盘点数量没有差异，无需调整库存。');
-  return {inventory:entry,action:{action:'changeQuantity',quantity:after},after,next:{...value,status:'applied',history:stamp(value,'apply','已按快照版本应用 CT 销售库存盘点差异。',after-entry.quantityOnStock)},label:'确认盘点差异并过账'};
+  if(after===entry.quantityOnStock)throw new Error('Counted quantity has no variance; stock adjustment is unnecessary.');
+  return {inventory:entry,action:{action:'changeQuantity',quantity:after},after,next:{...value,status:'applied',history:stamp(value,'apply','Applied commercetools sellable inventory count variance against snapshot version.',after-entry.quantityOnStock)},label:'Confirm Count Variance & Post'};
 }
 function assertNoInventoryEffects(value:WmsValue){
   const workflow=value as WmsValue&{pending?:unknown;inventorySteps?:unknown};
-  if(workflow.pending!==undefined)throw new Error('单据有待核对库存步骤，不能取消或无差异结案。请先恢复原步骤。');
-  if(workflow.inventorySteps!==undefined&&(!Array.isArray(workflow.inventorySteps)||workflow.inventorySteps.length>0))throw new Error('单据已有库存步骤或记录格式不明，不能取消或无差异结案。');
-  if(stockNumber(value.dispatched)!==0||stockNumber(value.received)!==0)throw new Error('单据已发出或收货，不能取消或无差异结案。');
+  if(workflow.pending!==undefined)throw new Error('Document has an unconfirmed inventory step and cannot be cancelled or closed; resume the step first.');
+  if(workflow.inventorySteps!==undefined&&(!Array.isArray(workflow.inventorySteps)||workflow.inventorySteps.length>0))throw new Error('Document already executed inventory steps or has invalid history; cancellation or no-variance closure is blocked.');
+  if(stockNumber(value.dispatched)!==0||stockNumber(value.received)!==0)throw new Error('Dispatched or received transfers cannot be cancelled or closed as unchanged.');
 }
 export function cancelWmsDocument(value:WmsValue,reason:string):WmsValue{
   assertNoInventoryEffects(value);
-  if(!((value.type==='transfer'&&value.status==='planned')||(value.type==='count'&&['counted','reviewed'].includes(value.status))))throw new Error('只有未发出的调拨或未过账盘点可以取消。');
-  const closureReason=wmsText(reason,'取消原因',500,true);
-  return {...value,status:'cancelled',closedAt:new Date().toISOString(),closureReason,history:stamp(value,'cancel',`取消单据；未更改库存。原因：${closureReason}`)};
+  if(!((value.type==='transfer'&&value.status==='planned')||(value.type==='count'&&['counted','reviewed'].includes(value.status))))throw new Error('Only undispatched transfers or unposted counts can be cancelled.');
+  const closureReason=wmsText(reason,'Cancellation reason',500,true);
+  return {...value,status:'cancelled',closedAt:new Date().toISOString(),closureReason,history:stamp(value,'cancel',`Cancelled document without stock mutation. Reason: ${closureReason}`)};
 }
 export function closeUnchangedCount(value:WmsValue,entry:Inventory):WmsValue{
   assertNoInventoryEffects(value);
-  if(value.type!=='count'||value.status!=='reviewed')throw new Error('无差异结案前必须先复核盘点值。');
+  if(value.type!=='count'||value.status!=='reviewed')throw new Error('Count value must be reviewed before closing without variance.');
   sameTarget(entry,value.source);
-  if(entry.version!==value.source.version||entry.quantityOnStock!==value.source.quantity)throw new Error('盘点快照后库存已变化，不能按旧快照结案。请取消旧单后重新盘点。');
-  if(stockNumber(value.counted!)!==entry.quantityOnStock)throw new Error('盘点存在差异，不能按无差异结案。');
-  const closureReason='读取时库存与原快照版本、数量及盘点值一致；仅结案，不修改库存。';
+  if(entry.version!==value.source.version||entry.quantityOnStock!==value.source.quantity)throw new Error('Inventory changed after count snapshot; cannot close against stale snapshot. Cancel and recount.');
+  if(stockNumber(value.counted!)!==entry.quantityOnStock)throw new Error('Count has a non-zero variance and cannot be closed as unchanged.');
+  const closureReason='Live inventory matches snapshot version, quantity, and counted value; closed without stock mutation.';
   return {...value,status:'closed_no_change',closedAt:new Date().toISOString(),closureReason,history:stamp(value,'close_no_change',closureReason,0)};
 }
 export function validWmsValue(value:unknown,mode:WmsMode):value is WmsValue{
@@ -116,5 +116,17 @@ export function validWmsValue(value:unknown,mode:WmsMode):value is WmsValue{
   const v=value as WmsValue;
   return v.schemaVersion===1&&v.type===mode&&typeof v.status==='string'&&typeof v.sku==='string'&&!!v.source&&typeof v.source.id==='string'&&Array.isArray(v.history);
 }
-export const WMS_STATUS:Record<string,string>={planned:'待发出',in_transit:'在途 / 待收货',received:'已收齐',counted:'待复核',reviewed:'已复核 / 待过账',applied:'已过账',closed_no_change:'无差异已结案',cancelled:'已取消'};
-export const WMS_MODE_STATUSES:Record<WmsMode,readonly string[]>={transfer:['planned','in_transit','received','cancelled'],count:['counted','reviewed','applied','closed_no_change','cancelled']};
+export const WMS_STATUS:Record<string,string>={
+  planned:'Planned',
+  in_transit:'In Transit',
+  received:'Received',
+  counted:'Pending Review',
+  reviewed:'Reviewed — Ready to Post',
+  applied:'Posted',
+  closed_no_change:'Closed (No Variance)',
+  cancelled:'Cancelled',
+};
+export const WMS_MODE_STATUSES:Record<WmsMode,readonly string[]>={
+  transfer:['planned','in_transit','received','cancelled'],
+  count:['counted','reviewed','applied','closed_no_change','cancelled'],
+};

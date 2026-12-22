@@ -29,29 +29,29 @@ function asWorkflow<T extends object>(document: OperationDocument<T>): Operation
 }
 function businessValue<T extends object>(value: T): T {
   const result = JSON.parse(JSON.stringify(value));
-  if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error('库存业务单据内容无效。');
+  if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error('Invalid inventory workflow document content.');
   delete result.pending; delete result.inventorySteps; return result;
 }
 function checkDocument(document: Pick<OperationDocument, 'container' | 'key'>): void {
-  if (!['rw-mc-wms-operations', 'rw-mc-oms-operations'].includes(document.container)) throw new Error('此单据不能执行库存步骤。');
+  if (!['rw-mc-wms-operations', 'rw-mc-oms-operations'].includes(document.container)) throw new Error('This document container cannot execute inventory steps.');
   validateOperationKey(document.key);
 }
 type Receipt = {stepId: string; document: string};
 function receipt(entry: WorkflowInventory): Receipt | undefined {
   const fields = entry.custom?.fields || {};
   if (fields.rwWorkflowReceipt === undefined && fields.rwWorkflowDocument === undefined) return undefined;
-  if (entry.custom?.type?.id !== INVENTORY_ADJUSTMENT_TYPE_ID || typeof fields.rwWorkflowReceipt !== 'string' || typeof fields.rwWorkflowDocument !== 'string') throw new Error('库存工作流回执格式不明，需人工核对。');
+  if (entry.custom?.type?.id !== INVENTORY_ADJUSTMENT_TYPE_ID || typeof fields.rwWorkflowReceipt !== 'string' || typeof fields.rwWorkflowDocument !== 'string') throw new Error('Unrecognized inventory workflow receipt format; manual review required.');
   validateOperationKey(fields.rwWorkflowReceipt);
   return {stepId: fields.rwWorkflowReceipt, document: fields.rwWorkflowDocument};
 }
 function receiptReference(value: string): {container: string; key: string} {
   const parts = value.split('/');
-  if (parts.length !== 2 || !['rw-mc-wms-operations', 'rw-mc-oms-operations'].includes(parts[0])) throw new Error('库存工作流回执引用无效。');
+  if (parts.length !== 2 || !['rw-mc-wms-operations', 'rw-mc-oms-operations'].includes(parts[0])) throw new Error('Invalid inventory workflow receipt reference.');
   validateOperationKey(parts[1]); return {container: parts[0], key: parts[1]};
 }
 function confirmedSteps<T extends object>(document: OperationDocument<InventoryWorkflowValue<T>>): ConfirmedInventoryStep[] {
   const rows = document.value.inventorySteps;
-  if (rows !== undefined && !Array.isArray(rows)) throw new Error('库存步骤历史格式无效。');
+  if (rows !== undefined && !Array.isArray(rows)) throw new Error('Invalid inventory step history format.');
   return rows || [];
 }
 function hasConfirmedReceipt<T extends object>(document: OperationDocument<InventoryWorkflowValue<T>>, entry: WorkflowInventory, previous: Receipt): boolean {
@@ -65,20 +65,20 @@ export async function inspectInventoryReceipt(api: OperationApi, entry: Workflow
     if (!previous) return {blocked: false};
     const ref = receiptReference(previous.document);
     const document = await readOperation<InventoryWorkflowValue>(api, ref.container, ref.key);
-    if (!document) return {blocked: true, message: '库存回执的业务单据不存在，请人工核对。'};
-    if (document.value.pending?.inventoryId === entry.id) return {blocked: true, message: '此库存的业务步骤尚未确认，请先恢复原单据。'};
-    if (!hasConfirmedReceipt(document, entry, previous)) return {blocked: true, message: '原单据没有可核实的库存确认记录，禁止覆盖回执。'};
+    if (!document) return {blocked: true, message: 'Referenced inventory workflow document does not exist; manual review required.'};
+    if (document.value.pending?.inventoryId === entry.id) return {blocked: true, message: 'This inventory entry has an unconfirmed workflow step. Resume the original document first.'};
+    if (!hasConfirmedReceipt(document, entry, previous)) return {blocked: true, message: 'Original document has no verified confirmation record; receipt overwrite is blocked.'};
     return {blocked: false};
-  } catch { return {blocked: true, message: '无法核实库存回执，请重新读取原业务单据，暂不能更正库存。'}; }
+  } catch { return {blocked: true, message: 'Unable to verify inventory workflow receipt. Reload the original document before adjusting stock.'}; }
 }
 function checkInventory(entry: WorkflowInventory, id: string): void {
   validateOperationKey(id);
-  if (!entry || entry.id !== id || !Number.isSafeInteger(entry.version) || entry.version! < 1 || !Number.isSafeInteger(entry.quantityOnStock)) throw new Error('库存响应与目标记录不符或没有有效版本。');
+  if (!entry || entry.id !== id || !Number.isSafeInteger(entry.version) || entry.version! < 1 || !Number.isSafeInteger(entry.quantityOnStock)) throw new Error('Inventory response does not match target record or lacks a valid version.');
 }
 function calculate(entry: WorkflowInventory, action: InventoryQuantityAction): number {
-  if (!['changeQuantity', 'addQuantity', 'removeQuantity'].includes(action.action) || !Number.isSafeInteger(action.quantity) || action.quantity < 0 || (action.action !== 'changeQuantity' && action.quantity === 0)) throw new Error('库存步骤数量无效。');
+  if (!['changeQuantity', 'addQuantity', 'removeQuantity'].includes(action.action) || !Number.isSafeInteger(action.quantity) || action.quantity < 0 || (action.action !== 'changeQuantity' && action.quantity === 0)) throw new Error('Invalid inventory step quantity.');
   const after = action.action === 'changeQuantity' ? action.quantity : entry.quantityOnStock + (action.action === 'addQuantity' ? action.quantity : -action.quantity);
-  if (!Number.isSafeInteger(after) || after < 0 || after === entry.quantityOnStock) throw new Error('库存步骤必须有有效的非零变化，且结果不能小于零。');
+  if (!Number.isSafeInteger(after) || after < 0 || after === entry.quantityOnStock) throw new Error('Inventory step must produce a valid non-zero, non-negative stock change.');
   return after;
 }
 function availableForRemoval(entry: WorkflowInventory, action: InventoryQuantityAction): boolean {
@@ -87,8 +87,8 @@ function availableForRemoval(entry: WorkflowInventory, action: InventoryQuantity
 function checkPending<T extends object>(pending: PendingInventoryStep<T>): void {
   validateOperationKey(pending.stepId); validateOperationKey(pending.inventoryId);
   if (!Number.isSafeInteger(pending.expectedVersion) || pending.expectedVersion < 1 || !Number.isSafeInteger(pending.before) ||
-    !Number.isSafeInteger(pending.after) || pending.after < 0 || pending.delta !== pending.after - pending.before || !Number.isSafeInteger(pending.delta) || !Number.isFinite(Date.parse(pending.preparedAt))) throw new Error('库存步骤意图无效，需人工核对。');
-  if (calculate({id: pending.inventoryId, version: pending.expectedVersion, quantityOnStock: pending.before}, pending.action) !== pending.after) throw new Error('库存步骤与原先意图不符。');
+    !Number.isSafeInteger(pending.after) || pending.after < 0 || pending.delta !== pending.after - pending.before || !Number.isSafeInteger(pending.delta) || !Number.isFinite(Date.parse(pending.preparedAt))) throw new Error('Invalid pending inventory step intent; manual review required.');
+  if (calculate({id: pending.inventoryId, version: pending.expectedVersion, quantityOnStock: pending.before}, pending.action) !== pending.after) throw new Error('Inventory step does not match original intent.');
 }
 function inventoryPayload<T extends object>(document: OperationDocument<InventoryWorkflowValue<T>>, inventory: WorkflowInventory) {
   const pending = document.value.pending!; checkPending(pending);
@@ -107,7 +107,7 @@ function inventoryPayload<T extends object>(document: OperationDocument<Inventor
 async function finish<T extends object>(api: OperationApi, document: OperationDocument<InventoryWorkflowValue<T>>, inventory: WorkflowInventory): Promise<InventoryWorkflowResult<T>> {
   const pending = document.value.pending!;
   const proof = receipt(inventory);
-  if (proof?.stepId !== pending.stepId || proof.document !== docReference(document) || inventory.version! <= pending.expectedVersion) throw new Error('缺少本步骤的原子库存回执，不能确认。');
+  if (proof?.stepId !== pending.stepId || proof.document !== docReference(document) || inventory.version! <= pending.expectedVersion) throw new Error('Missing atomic inventory receipt for this step; confirmation blocked.');
   const result: ConfirmedInventoryStep = {stepId: pending.stepId, inventoryId: pending.inventoryId, expectedVersion: pending.expectedVersion,
     before: pending.before, after: pending.after, delta: pending.delta, action: pending.action, status: 'confirmed',
     resultVersion: inventory.version!, observedQuantity: inventory.quantityOnStock, confirmedAt: new Date().toISOString()};
@@ -119,7 +119,7 @@ async function finish<T extends object>(api: OperationApi, document: OperationDo
       const fresh = await readOperation<InventoryWorkflowValue<T>>(api, document.container, document.key);
       if (fresh && !fresh.value.pending && confirmedSteps(fresh).some(step => step.stepId === pending.stepId && step.inventoryId === pending.inventoryId && step.status === 'confirmed')) return {document: fresh, state: 'complete'};
     } catch { /* retain the durable pending intent */ }
-    return {document, state: 'needs-review', message: '库存回执已确认，但单据结果尚未确认。请重新打开并核对；不要再写库存。'};
+    return {document, state: 'needs-review', message: 'Inventory receipt confirmed, but document update was unconfirmed. Reopen and reconcile; do not re-apply stock.'};
   }
 }
 async function reviewRequired<T extends object>(api: OperationApi, document: OperationDocument<InventoryWorkflowValue<T>>, message: string): Promise<InventoryWorkflowResult<T>> {
@@ -141,22 +141,22 @@ async function reconcile<T extends object>(api: OperationApi, document: Operatio
       const previous = await inspectInventoryReceipt(api, inventory);
       // A previous confirmed receipt on this document is allowed while its next intent is pending.
       if (previous.blocked && (!proof || !hasConfirmedReceipt(document, inventory, proof))) return reviewRequired(api, document, previous.message!);
-      if (pending.status === 'needs-review') return {document, state: 'needs-review', message: pending.message || '本步骤需要人工核对，不能直接重送。'};
-      return {document, state: 'retry-allowed', message: '未发现本步骤回执且库存版本、数量仍与原意图一致；可由操作员显式重送原步骤。'};
+      if (pending.status === 'needs-review') return {document, state: 'needs-review', message: pending.message || 'This step requires manual review and cannot be directly retried.'};
+      return {document, state: 'retry-allowed', message: 'No receipt found for this step and inventory version/quantity still match original intent; operator may explicitly resend the original step.'};
     }
-    return reviewRequired(api, document, '库存版本或数量已变化，但没有本步骤回执。禁止使用新版本重试，请人工核对。');
-  } catch { return {document, state: 'needs-review', message: '暂时无法读取并核实库存结果。原步骤仍保留；重新读取后再决定，不会自动重试。'}; }
+    return reviewRequired(api, document, 'Inventory version or quantity changed without a step receipt. Retrying against a newer version is blocked; manual review required.');
+  } catch { return {document, state: 'needs-review', message: 'Unable to read and verify inventory outcome. Original pending step retained; reload before deciding (no automatic retry).'}; }
 }
 async function applyPending<T extends object>(api: OperationApi, document: OperationDocument<InventoryWorkflowValue<T>>, inventory: WorkflowInventory): Promise<InventoryWorkflowResult<T>> {
   const pending = document.value.pending!;
   if (inventory.version !== pending.expectedVersion || inventory.quantityOnStock !== pending.before) return reconcile(api, document, inventory);
-  if (!availableForRemoval(inventory, pending.action)) return reviewRequired(api, document, '当前可用库存不足或未知，不能执行源仓扣减。原步骤已保留，请人工核对。');
+  if (!availableForRemoval(inventory, pending.action)) return reviewRequired(api, document, 'Available stock is insufficient or unknown for source deduction. Original pending step retained for manual review.');
   try {
     const updated = await api<WorkflowInventory>(`inventory/${pending.inventoryId}`, inventoryPayload(document, inventory));
     checkInventory(updated, pending.inventoryId); return await reconcile(api, document, updated);
   } catch (error) {
     const status = operationStatus(error);
-    if (status && status >= 400 && status < 500 && status !== 408 && status !== 409 && status !== 429) return reviewRequired(api, document, '库存写入被拒绝。原意图已保留，请核对权限、字段和业务条件后处理。');
+    if (status && status >= 400 && status < 500 && status !== 408 && status !== 409 && status !== 429) return reviewRequired(api, document, 'Inventory write was rejected. Original intent retained; verify permissions, fields, and preconditions.');
     return reconcile(api, document);
   }
 }
@@ -165,18 +165,18 @@ export async function executeInventoryStep<T extends object>(api: OperationApi, 
   let document = asWorkflow(original);
   const previous = confirmedSteps(document).find(step => step.stepId === input.stepId);
   if (previous) {
-    if (previous.inventoryId !== input.inventory.id || previous.action.action !== input.action.action || previous.action.quantity !== input.action.quantity) throw new Error('步骤 ID 已被其他库存动作使用。');
+    if (previous.inventoryId !== input.inventory.id || previous.action.action !== input.action.action || previous.action.quantity !== input.action.quantity) throw new Error('Step ID is already used by another inventory action.');
     return {document, state: 'complete'};
   }
   if (document.value.pending) {
-    if (document.value.pending.stepId !== input.stepId) throw new Error('此单据仍有待确认库存步骤，请先恢复原步骤。');
+    if (document.value.pending.stepId !== input.stepId) throw new Error('This document still has an unconfirmed inventory step; resume it first.');
     return resumeInventoryStep(api, document);
   }
   const inventory = await api<WorkflowInventory>(`inventory/${input.inventory.id}`); checkInventory(inventory, input.inventory.id);
-  if (inventory.version !== input.inventory.version || inventory.quantityOnStock !== input.inventory.quantityOnStock) throw new Error('库存已变化，请重新读取并预览；不会改用新版本自动执行。');
+  if (inventory.version !== input.inventory.version || inventory.quantityOnStock !== input.inventory.quantityOnStock) throw new Error('Inventory changed since preview. Reload and review again; no automatic version rebase.');
   const guard = await inspectInventoryReceipt(api, inventory); if (guard.blocked) throw new Error(guard.message);
   const after = calculate(inventory, input.action);
-  if (!availableForRemoval(inventory, input.action)) throw new Error('当前可用库存不足或未知，请重新核对源仓库存。');
+  if (!availableForRemoval(inventory, input.action)) throw new Error('Available stock is insufficient or unknown; recheck source warehouse.');
   const preview = previewInventoryAdjustment(inventory, after, input);
   const pending: PendingInventoryStep<T> = {stepId: input.stepId, inventoryId: inventory.id, expectedVersion: preview.version,
     before: preview.before, after, delta: preview.delta, action: {...input.action}, reason: preview.reason, note: preview.note,
@@ -188,12 +188,12 @@ export async function resumeInventoryStep<T extends object>(api: OperationApi, o
   checkDocument(original);
   if (options.retryIfUnchanged) {
     validateOperationKey(options.expectedStepId!);
-    if (!Number.isSafeInteger(options.expectedDocumentVersion) || options.expectedDocumentVersion! < 1) throw new Error('重送必须绑定已经展示并确认的单据版本，请重新预览。');
+    if (!Number.isSafeInteger(options.expectedDocumentVersion) || options.expectedDocumentVersion! < 1) throw new Error('Retry must bind to the exact displayed and confirmed document version; review again.');
   }
   const document = await readOperation<InventoryWorkflowValue<T>>(api, original.container, original.key);
-  if (!document) throw new Error('原业务单据不存在，不能恢复库存步骤。');
+  if (!document) throw new Error('Original operation document does not exist; step cannot be resumed.');
   if (options.retryIfUnchanged && (document.version !== options.expectedDocumentVersion || document.value.pending?.stepId !== options.expectedStepId)) {
-    throw new Error('业务单据或待执行步骤已变化，请重新读取并预览；不会重送未确认的新步骤。');
+    throw new Error('Operation document or pending step changed; reload and review again.');
   }
   const result = await reconcile(api, document);
   if (result.state !== 'retry-allowed' || !options.retryIfUnchanged) return result;

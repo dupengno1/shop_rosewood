@@ -52,18 +52,18 @@ test('capped scans probe for more rows and cancellation never reports a complete
 });
 
 test('malformed or repeating catalog rows fail instead of looping or presenting false completeness',async()=>{
-  await assert.rejects(scanProductQuality(async<T>()=>({results:[product(1),product(1)]}) as T,()=>{}),/重复/);
-  await assert.rejects(scanProductQuality(async<T>()=>({results:[{...product(1),id:'invalid-id'}]}) as T,()=>{}),/标识/);
-  await assert.rejects(scanProductQuality(async<T>()=>({results:null}) as T,()=>{}),/无效页面/);
+  await assert.rejects(scanProductQuality(async<T>()=>({results:[product(1),product(1)]}) as T,()=>{}),/duplicate/);
+  await assert.rejects(scanProductQuality(async<T>()=>({results:[{...product(1),id:'invalid-id'}]}) as T,()=>{}),/product ID/);
+  await assert.rejects(scanProductQuality(async<T>()=>({results:null}) as T,()=>{}),/invalid product page/);
   let pages=0;
-  await assert.rejects(scanProductQuality(async<T>()=>({results:++pages===1?Array.from({length:100},(_,i)=>product(i+1)):[product(1)]}) as T,()=>{}),/重复/);
+  await assert.rejects(scanProductQuality(async<T>()=>({results:++pages===1?Array.from({length:100},(_,i)=>product(i+1)):[product(1)]}) as T,()=>{}),/duplicate/);
   assert.equal(pages,2);
 });
 
 test('cap probe validates unique UUIDs before reporting a complete or limited catalog',async()=>{
   for(const probe of [[product(1)],[{...product(2),id:'not-a-uuid'}],[product(2),product(3)]]){
     let requests=0;
-    await assert.rejects(scanProductQuality(async<T>()=>({results:++requests===1?[product(1)]:probe}) as T,()=>{},()=>false,1),/标识|范围/);
+    await assert.rejects(scanProductQuality(async<T>()=>({results:++requests===1?[product(1)]:probe}) as T,()=>{},()=>false,1),/product ID|catalog bounds/);
     assert.equal(requests,2);
   }
   let requests=0;

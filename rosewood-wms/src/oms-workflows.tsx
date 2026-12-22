@@ -14,7 +14,7 @@ import {orderConsignments,warehouseName} from './operations-data';
 import {errorMessage,fulfillmentLines} from './domain';
 import {readInventoryRows} from './inventory-data';
 import {readOperation,createOperation,updateOperation,operationStatus,type OperationDocument} from './operation-store';
-import {Notice,Section} from './shared';
+import {CodeBadge,Notice,Section,StatusPill} from './shared';
 import {OMS_CONTAINER,emptyOmsOperations,validateOmsOperations,createAllocation,cancelAllocation,lineInventoryContext,
   createReturnRequest,prepareReturnReceipt,reconcileReturnReceipt,releaseRejectedReceipt,refundBudget,createRefundRequest,
   cancelReturnRequest,cancelRefundRequest,returnCapacity,reviewOmsRequest,updateConsignment,consignmentTransitions,recordDigitalFulfilment,currentDigitalFulfilment,
@@ -48,7 +48,7 @@ export default function OrderOperations({order:initialOrder,canManage,roleOverri
   const [reservationObservation,setReservationObservation]=useState<ReservationObservation>({}),[reservationClock,setReservationClock]=useState(Date.now());
   const [cancellationReasons,setCancellationReasons]=useState<Record<string,string>>({});
   const [statusReasons,setStatusReasons]=useState<Record<string,string>>({}),[nextStatuses,setNextStatuses]=useState<Record<string,ConsignmentRecord['status']>>({}),[approvalReasons,setApprovalReasons]=useState<Record<string,string>>({});
-  const [selectedDoCodes,setSelectedDoCodes]=useState<Record<string,boolean>>({}),[bulkDoStatus,setBulkDoStatus]=useState<string>('Acknowledged'),[doTrackingNumbers,setDoTrackingNumbers]=useState<Record<string,string>>({});
+  const [selectedDoCodes,setSelectedDoCodes]=useState<Record<string,boolean>>({}),[bulkDoStatus,setBulkDoStatus]=useState<string>('Acknowledged'),[doTrackingNumbers,setDoTrackingNumbers]=useState<Record<string,string>>({}),[wmsTargetStatuses,setWmsTargetStatuses]=useState<Record<string,DeliveryOrderStatus>>({});
   const data=document?.value||emptyOmsOperations(initialOrder.id);
   const clearPreview=()=>setPreview(undefined);
   const reload=useCallback(async()=>{
@@ -98,7 +98,6 @@ export default function OrderOperations({order:initialOrder,canManage,roleOverri
     }catch(e){setPreview(undefined);setError(errorMessage(e));}
   }
   async function persist(next:OmsOperations,previous:Document|undefined,marker:Marker):Promise<Document>{
-    // Only request identity is stored in the browser; all business data lives in CT.
     window.sessionStorage.setItem(storageKey,JSON.stringify(marker));setBlocked(true);
     try{
       const saved=previous?await updateOperation(api,previous,next):await createOperation(api,OMS_CONTAINER,initialOrder.id,next);
@@ -119,14 +118,11 @@ export default function OrderOperations({order:initialOrder,canManage,roleOverri
       if(chosen.receiptId){
         const prepared=prepareReturnReceipt(fresh,current,chosen.receiptId);
         const intent=await persist(prepared.intent,stored,{id:chosen.receiptId,collection:'returns',status:'receiving'});
-        // The durable intent survives navigation and any ambiguous Order response.
         let result:OmsOrder;
         try{result=await api<OmsOrder>(`orders/${fresh.id}`,{version:fresh.version,actions:[prepared.action]});}
         catch(cause){
           const status=operationStatus(cause);
           if(status&&status>=400&&status<500&&status!==408&&status!==429){
-            // A definitive rejection changed no Order. Reopen only after saving
-            // that fact; the operator must reload, preview and confirm again.
             await persist(releaseRejectedReceipt(intent.value,chosen.receiptId,status),intent,{id:chosen.receiptId,collection:'returns',status:'requested'});
           }
           throw cause;
@@ -176,12 +172,12 @@ export default function OrderOperations({order:initialOrder,canManage,roleOverri
   }
   const groups=orderConsignments(order as Order),digitalRecord=currentDigitalFulfilment(order,data),reservationRows=orderReservationRows(order as Order,reservationObservation,reservationClock);
   const approvalActions=(collection:'returns'|'refunds',id:string,status:string,approval?:{status:string})=>status==='requested'&&(!approval||approval.status==='pending')?<Spacings.Stack scale="s"><TextField name={`approval-${id}`} title="Approval reason" value={approvalReasons[id]||''} isDisabled={disabled} onChange={event=>{setApprovalReasons(previous=>({...previous,[id]:event.target.value}));clearPreview();}}/><Spacings.Inline>{(['approved','rejected'] as const).map(decision=><SecondaryButton key={decision} label={decision==='approved'?'Review approval':'Review rejection'} isDisabled={disabled} onClick={()=>showPreview({marker:{id,collection,status:collection==='refunds'&&decision==='rejected'?'rejected':'requested',approval:decision},summary:`Record ${decision} decision for this request. This does not execute a refund, restock or create a replacement order.`,build:(fresh,current)=>reviewOmsRequest(fresh,current,collection,id,decision,approvalReasons[id]||'')})}/>)}</Spacings.Inline></Spacings.Stack>:null;
-  return <Section title="OMS · Allocation, Returns & Refund Requests">
+  return <Section title="OMS · Allocation, Returns & Refund Requests" subtitle="Durable CustomObject operational workflows with optimistic concurrency protection">
     <Notice error={error||domainError} message={message}/>
     <Spacings.Inline><SecondaryButton label="Refresh Operations / Verify Result" isDisabled={busy||loading} onClick={()=>void reload()}/>{loading&&<LoadingSpinner/>}</Spacings.Inline>
     <Text.Detail>Records persist in commercetools. Version conflicts require a new review. Stock reservation, restocking and payment refunds are not executed here.</Text.Detail>
-    {data.deliveryOrders&&data.deliveryOrders.length>0&&<Section title={`Delivery Orders (Appendix A) · Derived Order Status: ${deriveCustomerOrderStatus(data.deliveryOrders)}`}>
-      <Text.Detail>Each Delivery Order tracks its Appendix A fulfilment sequence. Property staff may update individual or bulk status only for delivery orders fulfilled by their own hotel.</Text.Detail>
+    {data.deliveryOrders&&data.deliveryOrders.length>0&&<Section title={`Delivery Orders · Derived Order Status: ${deriveCustomerOrderStatus(data.deliveryOrders)}`} subtitle="Store-fenced property and regional WMS delivery order progression">
+      <Text.Detail>Each Delivery Order tracks its governed fulfilment sequence. Property staff may update individual or bulk status only for delivery orders fulfilled by their own hotel.</Text.Detail>
       {!doOperatorActor&&<ContentNotification type="info">Hotel delivery order updates require an authenticated Project Admin or Store-fenced Property Admin session (`canManageOrders`).</ContentNotification>}
       <DataTable
         isCondensed
@@ -191,25 +187,39 @@ export default function OrderOperations({order:initialOrder,canManage,roleOverri
           {key:'code',label:'DO Code'},
           {key:'method',label:'Fulfilment Method'},
           {key:'source',label:'Source / Location'},
-          {key:'status',label:'Appendix A Status'},
+          {key:'status',label:'Fulfilment Status'},
           {key:'tracking',label:'Tracking / Action'},
         ]}
         itemRenderer={(row,col)=>{
           const rowAuthorized=canActorManagePropertyDeliveryOrder(doOperatorActor,row);
           if(col.key==='select')return row.fulfilmentActor==='property'?<input type="checkbox" aria-label={`Select ${row.code}`} checked={Boolean(selectedDoCodes[row.code])} disabled={disabled||!rowAuthorized} onChange={e=>setSelectedDoCodes(prev=>({...prev,[row.code]:e.target.checked}))}/>:'—';
-          if(col.key==='code')return <strong>{row.code}</strong>;
+          if(col.key==='code')return <CodeBadge>{row.code}</CodeBadge>;
           if(col.key==='method')return row.fulfilmentMethod;
           if(col.key==='source')return `${row.warehouseOrLocation} (${row.fulfilmentActor})`;
-          if(col.key==='status')return row.status;
+          if(col.key==='status'){
+            const completed=row.status==='Goods Receipted'||row.status==='Goods Collected'||row.status==='Email Delivered';
+            return <StatusPill label={row.status} tone={completed?'success':'info'}/>;
+          }
           if(row.fulfilmentMethod==='DigitalDelivery'){
+            if(row.status!=='Email Delivered'){
+              return <SecondaryButton label="Braze → Email Delivered" isDisabled={disabled||!doOperatorActor} onClick={()=>showPreview({actorId:operatorId,marker:{id:row.id,collection:'deliveryOrders',status:'Email Delivered'},summary:`Simulate Braze callback advancing ${row.code} to "Email Delivered".`,build:(fresh,current)=>advanceExternalDeliveryOrder(fresh,current,{code:row.code,sourceSystem:'Braze',status:'Email Delivered'})})}/>;
+            }
             return <SecondaryButton label={`Resend via Braze${row.resendCount?` (${row.resendCount})`:''}`} isDisabled={disabled||!doOperatorActor} onClick={()=>showPreview({actorId:operatorId,marker:{id:row.id,collection:'deliveryOrders',status:'Email Delivered'},summary:`Trigger Braze digital delivery resend for ${row.code}.`,build:(fresh,current)=>advanceExternalDeliveryOrder(fresh,current,{code:row.code,sourceSystem:'Braze',status:'Email Delivered',resend:true})})}/>;
           }
           if(row.fulfilmentActor==='property'&&row.fulfilmentMethod==='HomeDelivery'){
             return <TextField name={`do-track-${row.code}`} title="Carrier Tracking" value={doTrackingNumbers[row.code]??(row.trackingNumber||'')} isDisabled={disabled||!rowAuthorized} onChange={e=>setDoTrackingNumbers(prev=>({...prev,[row.code]:e.target.value}))}/>;
           }
           if(row.fulfilmentActor==='wms'&&doOperatorActor?.role==='global_admin'&&row.status!=='Goods Receipted'){
-            const nextWmsStatus:DeliveryOrderStatus=row.status==='In Transit'||row.status==='Out for Delivery'?'Goods Receipted':'In Transit';
-            return <SecondaryButton label={`WMS → ${nextWmsStatus}`} isDisabled={disabled} onClick={()=>showPreview({actorId:operatorId,marker:{id:row.id,collection:'deliveryOrders',status:nextWmsStatus},summary:`Simulate Regional WMS callback advancing ${row.code} to "${nextWmsStatus}".`,build:(fresh,current)=>advanceExternalDeliveryOrder(fresh,current,{code:row.code,sourceSystem:'WMS',status:nextWmsStatus,trackingNumber:row.trackingNumber||`WMS-${row.code}`})})}/>;
+            const seq=APPENDIX_A_SEQUENCES[row.fulfilmentMethod];
+            const remaining=seq.slice(seq.indexOf(row.status)+1);
+            const defaultNext:DeliveryOrderStatus=row.status==='In Transit'||row.status==='Out for Delivery'?'Goods Receipted':remaining.includes('In Transit')?'In Transit':remaining[0];
+            const nextWmsStatus=remaining.includes(wmsTargetStatuses[row.code])?wmsTargetStatuses[row.code]:defaultNext;
+            return <span style={{display:'inline-flex',alignItems:'center',gap:6,flexWrap:'wrap'}}>
+              <select aria-label={`WMS target status for ${row.code}`} value={nextWmsStatus} disabled={disabled} onChange={e=>{setWmsTargetStatuses(prev=>({...prev,[row.code]:e.target.value as DeliveryOrderStatus}));clearPreview();}} style={{padding:'5px 8px',borderRadius:6,border:'1px solid #d0d5dd',fontSize:12,background:'#ffffff',color:'#101828'}}>
+                {remaining.map(opt=><option key={opt} value={opt}>{opt}</option>)}
+              </select>
+              <SecondaryButton label={`WMS → ${nextWmsStatus}`} isDisabled={disabled} onClick={()=>showPreview({actorId:operatorId,marker:{id:row.id,collection:'deliveryOrders',status:nextWmsStatus},summary:`Simulate Regional WMS callback advancing ${row.code} to "${nextWmsStatus}".`,build:(fresh,current)=>advanceExternalDeliveryOrder(fresh,current,{code:row.code,sourceSystem:'WMS',status:nextWmsStatus,trackingNumber:row.trackingNumber||`WMS-${row.code}`})})}/>
+            </span>;
           }
           return row.trackingNumber||'Managed by WMS / Property';
         }}
@@ -242,15 +252,15 @@ export default function OrderOperations({order:initialOrder,canManage,roleOverri
       </Spacings.Inline>
     </Section>}
     <Section title="Consignments">
-      <Text.Detail>Groups use the order's saved Supply Channels. Progress below is operator-recorded; it does not send goods, confirm carrier delivery or change payment state.</Text.Detail>
+      <Text.Detail>Groups use the order&apos;s saved Supply Channels. Progress below is operator-recorded; it does not send goods, confirm carrier delivery or change payment state.</Text.Detail>
       {!groups.length&&<Text.Body>No fulfilment groups are recorded on this order.</Text.Body>}
       {groups.map((group,index)=>{const stored=data.consignments?.find(item=>item.groupId===group.id);const status=stored?.status||'Pending';return <Spacings.Stack scale="m" key={group.id}>
         <Text.Subheadline as="h4">Consignment {index+1} · {group.warehouse}</Text.Subheadline>
         <Text.Body>Fulfilment Warehouse: {group.warehouse}</Text.Body>
         <Text.Body>Status: {group.digital?(digitalRecord?`${digitalRecord.status} (${digitalRecord.mode==='simulation'?'simulated record':'manually recorded'})`:'Digital fulfilment status not recorded'):stored?status:'Pending (no progress recorded)'}</Text.Body>
-        <DataTable isCondensed rows={group.lines} columns={[{key:'name',label:'Product'},{key:'sku',label:'SKU'},{key:'fulfilmentWarehouse',label:'Fulfilment Warehouse'},{key:'quantity',label:'Quantity'}]} itemRenderer={(row,col)=>row[col.key as 'name'|'sku'|'fulfilmentWarehouse'|'quantity']}/>
+        <DataTable isCondensed rows={group.lines} columns={[{key:'name',label:'Product'},{key:'sku',label:'SKU'},{key:'fulfilmentWarehouse',label:'Fulfilment Warehouse'},{key:'quantity',label:'Quantity'}]} itemRenderer={(row,col)=>col.key==='sku'?<CodeBadge>{row.sku}</CodeBadge>:row[col.key as 'name'|'fulfilmentWarehouse'|'quantity']}/>
         {stored&&<Text.Detail>Updated {stored.updatedAt} · {stored.reason}</Text.Detail>}
-        {group.digital&&<>
+        {group.digital&&<React.Fragment>
           <ContentNotification type="info">Record an operator-reported or simulated digital fulfilment status. This does not send an email or gift card, call a delivery provider, or change payment or native shipment state. Completed is a recorded statement, not provider-confirmed delivery.</ContentNotification>
           {data.digitalFulfilment?.length&&!digitalRecord?<ContentNotification type="warning">The digital items differ from the latest recorded item snapshot. Review the current items before recording a new status.</ContentNotification>:null}
           {!operatorId&&<ContentNotification type="warning">Your Merchant Center operator identity is unavailable. Digital status recording is disabled.</ContentNotification>}
@@ -259,14 +269,14 @@ export default function OrderOperations({order:initialOrder,canManage,roleOverri
           <TextField name="digital-note" title="Digital Fulfilment Note" value={digitalNote} isDisabled={disabled||!operatorId||order.orderState==='Cancelled'} onChange={event=>{setDigitalNote(event.target.value);clearPreview();}}/>
           <SecondaryButton label="Review Digital Status Record" isDisabled={disabled||!operatorId||!digitalStatus||!digitalMode||!digitalNote.trim()||order.orderState==='Cancelled'} onClick={()=>{if(!operatorId||!digitalStatus||!digitalMode)return;const id=crypto.randomUUID(),input={id,status:digitalStatus,mode:digitalMode,operatorId,note:digitalNote};showPreview({actorId:operatorId,marker:{id,collection:'digitalFulfilment',status:digitalStatus},summary:`Record all ${group.lines.length} digital order items as ${digitalStatus}, basis ${digitalMode==='simulation'?'Simulation / QA':'Operator report'}, by Merchant Center user ${operatorId}. This records a statement only; no email, gift card, payment or native shipment is executed.`,build:(fresh,current)=>recordDigitalFulfilment(fresh,current,input)});}}/>
           {(data.digitalFulfilment||[]).map(entry=><Spacings.Stack key={entry.id} scale="xs"><Text.Body>{entry.status} · {entry.mode==='simulation'?'Simulation / QA — no delivery':'Operator report — not provider-verified'}</Text.Body><Text.Detail>Recorded at {entry.createdAt} · Merchant Center user {entry.recordedBy.userId} · Order version {entry.orderVersionObserved}</Text.Detail><Text.Detail>{entry.note}</Text.Detail><Text.Detail>Item snapshot: {entry.items.map(item=>`${item.lineItemId} × ${item.quantity}`).join('; ')} · Record {entry.id}</Text.Detail></Spacings.Stack>)}
-        </>}
-        {!group.digital&&<><SelectField name={`consignment-status-${group.id}`} title="Next Status" value={consignmentTransitions[status].includes(nextStatuses[group.id])?nextStatuses[group.id]:''} options={consignmentTransitions[status].map(value=>({value,label:value}))} isDisabled={disabled||status==='Delivered'} onChange={event=>{setNextStatuses(previous=>({...previous,[group.id]:String(event.target.value) as ConsignmentRecord['status']}));clearPreview();}}/>
+        </React.Fragment>}
+        {!group.digital&&<React.Fragment><SelectField name={`consignment-status-${group.id}`} title="Next Status" value={consignmentTransitions[status].includes(nextStatuses[group.id])?nextStatuses[group.id]:''} options={consignmentTransitions[status].map(value=>({value,label:value}))} isDisabled={disabled||status==='Delivered'} onChange={event=>{setNextStatuses(previous=>({...previous,[group.id]:String(event.target.value) as ConsignmentRecord['status']}));clearPreview();}}/>
         <TextField name={`consignment-reason-${group.id}`} title="Status Reason" value={statusReasons[group.id]||''} isDisabled={disabled||status==='Delivered'} onChange={event=>{setStatusReasons(previous=>({...previous,[group.id]:event.target.value}));clearPreview();}}/>
-        <SecondaryButton label="Review Consignment Update" isDisabled={disabled||!consignmentTransitions[status].includes(nextStatuses[group.id])} onClick={()=>{const id=stored?.id||crypto.randomUUID(),nextStatus=nextStatuses[group.id];showPreview({marker:{id,collection:'consignments',status:nextStatus},summary:`Record ${group.warehouse} status as ${nextStatus}. No shipment or financial action is executed.`,build:(fresh,current)=>updateConsignment(fresh,current,{id,groupId:group.id,status:nextStatus,reason:statusReasons[group.id]||''},orderConsignments(fresh as Order).filter(row=>!row.digital).map(row=>row.id))});}}/></>}
+        <SecondaryButton label="Review Consignment Update" isDisabled={disabled||!consignmentTransitions[status].includes(nextStatuses[group.id])} onClick={()=>{const id=stored?.id||crypto.randomUUID(),nextStatus=nextStatuses[group.id];showPreview({marker:{id,collection:'consignments',status:nextStatus},summary:`Record ${group.warehouse} status as ${nextStatus}. No shipment or financial action is executed.`,build:(fresh,current)=>updateConsignment(fresh,current,{id,groupId:group.id,status:nextStatus,reason:statusReasons[group.id]||''},orderConsignments(fresh as Order).filter(row=>!row.digital).map(row=>row.id))});}}/></React.Fragment>}
       </Spacings.Stack>;})}
     </Section>
     <Section title="Inventory Allocation">
-      <Text.Detail>Ordered quantities and allocation plans are separate from native reservations. Active Reserved Qty is read from this order's source Cart and verified against each item and Inventory Entry; it is never inferred from ordered quantities or inventory totals.</Text.Detail>
+      <Text.Detail>Ordered quantities and allocation plans are separate from native reservations. Active Reserved Qty is read from this order&apos;s source Cart and verified against each item and Inventory Entry; it is never inferred from ordered quantities or inventory totals.</Text.Detail>
       <Text.Detail>Source Cart: {(order as Order).cart?.id||'Not recorded'} · Cart State: {reservationObservation.cart?.cartState||'Not recorded'} · Observed: {reservationObservation.observedAt||'Not recorded'}. Use Refresh Operations / Verify Result to read the latest state.</Text.Detail>
       {reservationObservation.error&&<ContentNotification type="warning">{reservationObservation.error}</ContentNotification>}
       <DataTable isCondensed rows={groups.filter(group=>!group.digital).map(group=>{const rows=reservationRows.filter(row=>group.lines.some(line=>line.id===row.id));return {id:group.id,warehouse:group.warehouse,assigned:group.lines.reduce((sum,line)=>sum+line.quantity,0),planned:data.allocations.filter(item=>item.status==='planned'&&(item.supplyChannelId||'unassigned')===group.id).reduce((sum,item)=>sum+item.quantity,0),reserved:loading?null:reservationTotal(rows,'active'),committed:loading?null:reservationTotal(rows,'committed')};})} columns={[{key:'warehouse',label:'Warehouse'},{key:'assigned',label:'Ordered Qty'},{key:'planned',label:'Planned Qty'},{key:'reserved',label:'Active Reserved Qty'},{key:'committed',label:'Committed Qty'}]} itemRenderer={(row,col)=>row[col.key as 'warehouse'|'assigned'|'planned'|'reserved'|'committed']??'Unknown'}/>
@@ -316,7 +326,7 @@ export default function OrderOperations({order:initialOrder,canManage,roleOverri
       </Spacings.Stack>)}
     </Section>
     <Section title="Refund Requests — Awaiting Payment Execution">
-      <ContentNotification type="warning">This saves a request; it does not call a payment provider or mark funds refunded. The limit accounts for this workbench's requests only. Reconcile the payment provider balance before executing any refund.</ContentNotification>
+      <ContentNotification type="warning">This saves a request; it does not call a payment provider or mark funds refunded. The limit accounts for this workbench&apos;s requests only. Reconcile the payment provider balance before executing any refund.</ContentNotification>
       <Notice error={budgetError}/>
       {budget&&<Text.Detail>Order Total {formatOmsMoney(budget.total,budget.currencyCode,budget.fractionDigits)} · Remaining Request Limit {formatOmsMoney(budget.remaining,budget.currencyCode,budget.fractionDigits)}. Enter a major-unit amount, with up to {budget.fractionDigits} decimal places. The amount is stored in integer minor units.</Text.Detail>}
       <TextField name="refund-amount" title={`Requested Amount (${budget?.currencyCode||'Order Currency'} major units)`} value={refundAmount} isDisabled={disabled||!budget} onChange={event=>{setRefundAmount(event.target.value);clearPreview();}}/>
