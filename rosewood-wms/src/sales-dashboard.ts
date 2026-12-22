@@ -10,13 +10,14 @@ export type CommerceDashboardOrder = {
   store?: {key?: string; obj?: {key?: string; name?: Record<string, string>}};
   totalPrice?: {centAmount: number; currencyCode: string; fractionDigits?: number};
   taxedPrice?: {totalNet?: {centAmount: number}};
-  shippingInfo?: {price?: {centAmount: number}; deliveries?: Array<{id: string}>};
+  shippingInfo?: {price?: {centAmount: number}; shippingMethodName?: string; deliveries?: Array<{id: string}>};
   shipping?: Array<{shippingKey?: string; shippingInfo?: {deliveries?: Array<{id: string}>}}>;
   lineItems?: Array<{
     id?: string;
     name?: Record<string, string>;
     quantity?: number;
-    variant?: {sku?: string};
+    variant?: {sku?: string; attributes?: Array<{name?: string; value?: unknown}>};
+    custom?: {fields?: Record<string, unknown>};
     totalPrice?: {centAmount: number; currencyCode?: string};
     supplyChannel?: {id?: string; obj?: {key?: string}};
   }>;
@@ -115,16 +116,65 @@ export function orderStoreKey(order: CommerceDashboardOrder): string {
   return raw.trim() || UNASSIGNED_STORE_KEY;
 }
 
+const REGIONAL_SUPPLY_KEYS = new Set(['rw-warehouse-asia', 'rw-warehouse-eu', 'rw-warehouse-us']);
+
+function extractVariantMethods(attributes?: Array<{name?: string; value?: unknown}>): string[] {
+  const attr = (attributes || []).find(a => a?.name === 'eligibleFulfilmentMethods');
+  if (!Array.isArray(attr?.value)) return [];
+  return attr.value
+    .map(item => (typeof item === 'string' ? item : (item as {key?: string})?.key || ''))
+    .filter(Boolean);
+}
+
+function classifyDashboardLineSplitKey(
+  li: NonNullable<CommerceDashboardOrder['lineItems']>[number],
+  order: CommerceDashboardOrder
+): string {
+  const attrs = li.variant?.attributes || [];
+  const rawFormat = attrs.find(a => a?.name === 'giftCardFormat')?.value;
+  const formatKey = typeof rawFormat === 'string' ? rawFormat : (rawFormat as {key?: string})?.key;
+  const methods = extractVariantMethods(attrs);
+  const customType = li.custom?.fields?.rwFulfillmentType;
+  const sku = String(li.variant?.sku || '').trim();
+
+  if (
+    customType === 'digital' ||
+    formatKey === 'digital' ||
+    (methods.length === 1 && methods[0] === 'DigitalDelivery') ||
+    /EGIFT|SPA/i.test(sku)
+  ) {
+    return 'DigitalDelivery::givex-braze';
+  }
+
+  const rawChan = li.supplyChannel?.obj?.key || li.supplyChannel?.id || '';
+  const sk = orderStoreKey(order);
+  const channel = rawChan
+    || (sku.startsWith('PROP-HK-') || sk === 'rosewood-hk'
+      ? 'rw-hotel-hk'
+      : sku.startsWith('PROP-MUC-') || sk === 'rosewood-munich'
+        ? 'rw-hotel-munich'
+        : 'rw-warehouse-us');
+
+  const isRegional = REGIONAL_SUPPLY_KEYS.has(channel);
+  const hasQuota = attrs.some(a => a?.name === 'productQuota' && typeof a.value === 'number');
+  const isCollection =
+    !isRegional &&
+    (hasQuota ||
+      (methods.length === 1 && methods[0] === 'ClickAndCollect') ||
+      /collect/i.test(String(order.shippingInfo?.shippingMethodName || '')));
+
+  return `${isCollection ? 'ClickAndCollect' : 'HomeDelivery'}::${channel}`;
+}
+
 export function countOrderDeliverySplits(order: CommerceDashboardOrder): number {
   const singleDeliveries = order.shippingInfo?.deliveries?.length || 0;
   const multiDeliveries = (order.shipping || []).reduce((sum, s) => sum + (s.shippingInfo?.deliveries?.length || 0), 0);
   if (singleDeliveries + multiDeliveries > 0) return singleDeliveries + multiDeliveries;
-  const supplyChannels = new Set(
-    (order.lineItems || [])
-      .map(li => li.supplyChannel?.obj?.key || li.supplyChannel?.id)
-      .filter(Boolean)
-  );
-  return Math.max(1, supplyChannels.size);
+  const groups = new Set<string>();
+  for (const li of order.lineItems || []) {
+    groups.add(classifyDashboardLineSplitKey(li, order));
+  }
+  return Math.max(1, groups.size);
 }
 
 export function computeOrderNetMerchandiseUsdCent(order: CommerceDashboardOrder): {

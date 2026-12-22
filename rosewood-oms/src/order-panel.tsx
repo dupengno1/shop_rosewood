@@ -16,7 +16,7 @@ import OrderOperations from './oms-workflows';
 import {OrderInformation} from './oms-presentation';
 import {lineFulfilmentWarehouse} from './fulfilment-warehouse';
 
-export default function OrderPanel({id,nativeUrl,canManage}:{id:string;nativeUrl:string;canManage:boolean}) {
+export default function OrderPanel({id,nativeUrl,canManage,roleOverride}:{id:string;nativeUrl:string;canManage:boolean;roleOverride?:'global'|'hk-property'|null}) {
   const api=useCommerceApi();
   const [order,setOrder]=React.useState<Order>(),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false);
   const [error,setError]=useState(''),[message,setMessage]=useState('');
@@ -71,7 +71,7 @@ export default function OrderPanel({id,nativeUrl,canManage}:{id:string;nativeUrl
     <Text.Detail>Version {order.version} · {order.orderState} · {order.shippingMode || 'Single'} shipping</Text.Detail>
     <Spacings.Inline><SecondaryButton label="Refresh Order / Verify Result" isDisabled={busy||loading||workflowsBusy} onClick={()=>void reload()}/><NativeLink url={nativeUrl} label="Open Native Order"/></Spacings.Inline>
     <OrderInformation order={order}/>
-    <OrderOperations key={order.id} order={order} canManage={canManage&&!busy&&!loading} onReload={reload} onBusyChange={setWorkflowsBusy}/>
+    <OrderOperations key={order.id} order={order} canManage={canManage&&!busy&&!loading} roleOverride={roleOverride} onReload={reload} onBusyChange={setWorkflowsBusy}/>
     <Section title={`OMS · Physical Items（${physicalLines.length}）`}>
       <Text.Body>Only confirmed physical items can be dispatched. Recorded quantities come from native Deliveries, not carrier delivery confirmation. Do not exceed the remaining quantity.</Text.Body>
       {order.shippingMode==='Multiple'&&<ContentNotification type="info">This panel summarizes multiple shipping. Use the native order to create a delivery for a specific shipping key.</ContentNotification>}

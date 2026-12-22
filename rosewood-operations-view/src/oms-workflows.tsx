@@ -18,7 +18,7 @@ import {Notice,Section} from './shared';
 import {OMS_CONTAINER,emptyOmsOperations,validateOmsOperations,createAllocation,cancelAllocation,lineInventoryContext,
   createReturnRequest,prepareReturnReceipt,reconcileReturnReceipt,releaseRejectedReceipt,refundBudget,createRefundRequest,
   cancelReturnRequest,cancelRefundRequest,returnCapacity,reviewOmsRequest,updateConsignment,consignmentTransitions,recordDigitalFulfilment,currentDigitalFulfilment,
-  APPENDIX_A_SEQUENCES,deriveCustomerOrderStatus,bulkUpdatePropertyDeliveryOrders,advanceExternalDeliveryOrder,
+  APPENDIX_A_SEQUENCES,deriveCustomerOrderStatus,deriveNativeOrderSyncActions,bulkUpdatePropertyDeliveryOrders,advanceExternalDeliveryOrder,
   resolveOmsDeliveryOperatorActor,canActorManagePropertyDeliveryOrder,type OmsOrderManageFenceInput,
   type DeliveryOrderStatus,type DigitalFulfilmentRecord,type ConsignmentRecord,
   type OmsOrder,type OmsOperations,type OmsInventory} from './oms-domain';
@@ -30,13 +30,13 @@ type Marker={id:string;collection:'allocations'|'returns'|'refunds'|'consignment
 type Preview={actorId?:string;orderVersion:number;documentVersion:number;summary:string;marker:Marker;build?:(order:OmsOrder,data:OmsOperations,inventory?:OmsInventory)=>OmsOperations;inventory?:OmsInventory;receiptId?:string};
 const statuses:Record<string,string>={planned:'Planned — not reserved',cancelled:'Cancelled',requested:'Requested — awaiting execution',receiving:'Receipt reconciliation required',received:'Receipt recorded',executing:'Execution pending',completed:'Completed',rejected:'Rejected'};
 
-export default function OrderOperations({order:initialOrder,canManage,onReload,onBusyChange}:{order:OmsOrder;canManage:boolean;onReload?:()=>void|Promise<void>;onBusyChange?:(busy:boolean)=>void}){
+export default function OrderOperations({order:initialOrder,canManage,roleOverride,onReload,onBusyChange}:{order:OmsOrder;canManage:boolean;roleOverride?:'global'|'hk-property'|null;onReload?:()=>void|Promise<void>;onBusyChange?:(busy:boolean)=>void}){
   const {operatorId,isProjectAdmin,dataFences}=useApplicationContext(context=>({
     operatorId:context.user?.id,
     isProjectAdmin:Boolean(context.project?.isUserAdminOfCurrentProject),
     dataFences:(context as unknown as {dataFences?:OmsOrderManageFenceInput}).dataFences,
   }));
-  const doOperatorActor=resolveOmsDeliveryOperatorActor({operatorId,isProjectAdmin,dataFences});
+  const doOperatorActor=resolveOmsDeliveryOperatorActor({operatorId,isProjectAdmin,dataFences,roleOverride});
   const api=useCommerceApi(),lock=useRef(false),storageKey=`rw-oms-operation-attempt:${initialOrder.id}`;
   const [order,setOrder]=React.useState(initialOrder),[document,setDocument]=useState<Document>(),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false);
   const [error,setError]=useState(''),[message,setMessage]=useState(''),[blocked,setBlocked]=useState(false),[preview,setPreview]=useState<Preview>();
@@ -142,7 +142,21 @@ export default function OrderOperations({order:initialOrder,canManage,onReload,o
           if(live.id!==inventory.id||live.version!==inventory.version)throw new Error('The inventory record changed. Refresh available entries and review again.');
           inventory=live;
         }
-        await persist(chosen.build!(fresh,current,inventory),stored,chosen.marker);setOrder(fresh);
+        const nextOps=chosen.build!(fresh,current,inventory);
+        await persist(nextOps,stored,chosen.marker);
+        let latestOrder:OmsOrder=fresh;
+        if(chosen.marker.collection==='deliveryOrders'){
+          const syncActions=deriveNativeOrderSyncActions(fresh,nextOps.deliveryOrders);
+          if(syncActions.length>0){
+            try{
+              latestOrder=await api<OmsOrder>(`orders/${fresh.id}?expand=lineItems[*].supplyChannel&expand=paymentInfo.payments[*]`,{version:fresh.version,actions:syncActions});
+              await onReload?.();
+            }catch{
+              // Preserve committed CustomObject DO progression if native Order state transition is restricted.
+            }
+          }
+        }
+        setOrder(latestOrder);
         setMessage(chosen.marker.collection==='digitalFulfilment'?'Digital fulfilment record saved with its operator and item snapshot. No email, gift card, payment or native shipment was executed.':chosen.marker.status==='cancelled'?'The request or plan was cancelled and retained for audit. Native returns, stock and payments are unchanged; capacity has been recalculated.':'Operation saved. Allocation plans do not reserve stock; return, exchange and refund requests await execution.');
         setAllocationQuantity('');setAllocationReason('');setReturnQuantity('');setReturnReason('');setReplacement('');setRefundAmount('');setRefundReason('');setDigitalStatus('');setDigitalMode('');setDigitalNote('');
         setCancellationReasons(previous=>{const next={...previous};delete next[chosen.marker.id];return next;});
@@ -192,6 +206,10 @@ export default function OrderOperations({order:initialOrder,canManage,onReload,o
           }
           if(row.fulfilmentActor==='property'&&row.fulfilmentMethod==='HomeDelivery'){
             return <TextField name={`do-track-${row.code}`} title="Carrier Tracking" value={doTrackingNumbers[row.code]??(row.trackingNumber||'')} isDisabled={disabled||!rowAuthorized} onChange={e=>setDoTrackingNumbers(prev=>({...prev,[row.code]:e.target.value}))}/>;
+          }
+          if(row.fulfilmentActor==='wms'&&doOperatorActor?.role==='global_admin'&&row.status!=='Goods Receipted'){
+            const nextWmsStatus:DeliveryOrderStatus=row.status==='In Transit'||row.status==='Out for Delivery'?'Goods Receipted':'In Transit';
+            return <SecondaryButton label={`WMS → ${nextWmsStatus}`} isDisabled={disabled} onClick={()=>showPreview({actorId:operatorId,marker:{id:row.id,collection:'deliveryOrders',status:nextWmsStatus},summary:`Simulate Regional WMS callback advancing ${row.code} to "${nextWmsStatus}".`,build:(fresh,current)=>advanceExternalDeliveryOrder(fresh,current,{code:row.code,sourceSystem:'WMS',status:nextWmsStatus,trackingNumber:row.trackingNumber||`WMS-${row.code}`})})}/>;
           }
           return row.trackingNumber||'Managed by WMS / Property';
         }}

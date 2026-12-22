@@ -133,3 +133,46 @@ test('Store-fenced order query targets in-store endpoint so Merchant Center Gate
   });
   assert.ok(projectQuery.startsWith('orders?'));
 });
+
+test('countOrderDeliverySplits counts 4 DOs on HK mixed order and 3 DOs on Global split order even without native shippingInfo.deliveries', async () => {
+  const {countOrderDeliverySplits} = await import('./sales-dashboard');
+  const hkCloudOrder: CommerceDashboardOrder = {
+    id: 'ac85c172-b9e3-4387-9ce0-43ced4fd2dd5',
+    orderNumber: 'RW-HK-CLOUD-E2E-20261222',
+    store: {key: 'rosewood-hk'},
+    lineItems: [
+      {
+        id: 'l1',
+        variant: {sku: 'RW-GLB-CANDLE-001', attributes: [{name: 'eligibleFulfilmentMethods', value: ['HomeDelivery']}]},
+        supplyChannel: {obj: {key: 'rw-warehouse-asia'}},
+      },
+      {
+        id: 'l2',
+        variant: {sku: 'PROP-HK-COCKTAIL-006', attributes: [{name: 'eligibleFulfilmentMethods', value: ['HomeDelivery', 'ClickAndCollect']}]},
+        supplyChannel: {obj: {key: 'rw-hotel-hk'}},
+      },
+      {
+        id: 'l3',
+        variant: {sku: 'PROP-HK-CAKE-007', attributes: [{name: 'productQuota', value: 8}, {name: 'eligibleFulfilmentMethods', value: ['ClickAndCollect']}]},
+      },
+      {
+        id: 'l4',
+        variant: {sku: 'RW-GLB-EGIFT-004', attributes: [{name: 'giftCardFormat', value: {key: 'digital'}}, {name: 'eligibleFulfilmentMethods', value: ['DigitalDelivery']}]},
+      },
+    ],
+  };
+  assert.equal(countOrderDeliverySplits(hkCloudOrder), 4);
+
+  const globalCloudOrder: CommerceDashboardOrder = {
+    id: 'glb-3split',
+    orderNumber: 'RW-GLOBAL-CLOUD-E2E-20261222',
+    store: {key: 'rosewood-global'},
+    lineItems: [
+      {id: 'g1', variant: {sku: 'RW-GLB-CANDLE-001'}, supplyChannel: {obj: {key: 'rw-warehouse-asia'}}},
+      {id: 'g2', variant: {sku: 'RW-GLB-BEACHBAT-002'}, supplyChannel: {obj: {key: 'rw-warehouse-asia'}}},
+      {id: 'g3', variant: {sku: 'RW-GLB-TANK-003'}, supplyChannel: {obj: {key: 'rw-warehouse-eu'}}},
+      {id: 'g4', variant: {sku: 'RW-GLB-EGIFT-004', attributes: [{name: 'giftCardFormat', value: 'digital'}]}},
+    ],
+  };
+  assert.equal(countOrderDeliverySplits(globalCloudOrder), 3);
+});

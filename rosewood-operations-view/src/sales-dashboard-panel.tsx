@@ -628,7 +628,7 @@ export default function SalesDashboardPanel({allowedStores}: {allowedStores?: st
                     if (col.key === 'orderNumber') return row.orderNumber;
                     if (col.key === 'createdAt') return row.createdAt ? row.createdAt.slice(0, 10) : '—';
                     if (col.key === 'site') return row.siteLabel;
-                    if (col.key === 'splits') return `${row.deliverySplits} delivery group(s) → 1 site sale`;
+                    if (col.key === 'splits') return `${row.deliverySplits} delivery order(s) → 1 site sale`;
                     if (col.key === 'payment') return row.paymentState;
                     if (col.key === 'netSales') return fmtCentsUsd(row.netSalesUsd);
                     return appCtx.projectKey ? (

@@ -2,7 +2,7 @@ import {fulfillmentLines,type OrderResource,type OrderLine} from './domain';
 
 export const OMS_CONTAINER='rw-mc-oms-operations';
 type ReturnItem={id?:string;key?:string;lineItemId?:string;customLineItemId?:string;quantity:number;shipmentState?:string;paymentState?:string};
-export type OmsOrder=OrderResource&{id:string;inventoryMode?:string;totalPrice?:{centAmount:number;currencyCode:string;fractionDigits?:number};returnInfo?:Array<{items:ReturnItem[]}>};
+export type OmsOrder=OrderResource&{id:string;shipmentState?:string;inventoryMode?:string;totalPrice?:{centAmount:number;currencyCode:string;fractionDigits?:number};returnInfo?:Array<{items:ReturnItem[]}>};
 export type OmsInventory={id:string;version:number;sku:string;quantityOnStock:number;availableQuantity:number;supplyChannel?:{id:string;obj?:{key?:string;roles?:string[];name?:Record<string,string>}}};
 export type Approval={status:'pending'|'approved'|'rejected';reviewedAt?:string;reason?:string};
 type RequestBase={id:string;createdAt:string;orderVersionObserved:number;approval?:Approval};
@@ -273,6 +273,7 @@ export function resolveOmsDeliveryOperatorActor(context:{
   operatorId?:string|null;
   isProjectAdmin?:boolean;
   dataFences?:OmsOrderManageFenceInput;
+  roleOverride?:'global'|'hk-property'|null;
 }):OmsDeliveryOperatorActor|null{
   const cleanOperator=typeof context.operatorId==='string'?context.operatorId.trim():'';
   if(!cleanOperator)return null;
@@ -289,9 +290,15 @@ export function resolveOmsDeliveryOperatorActor(context:{
         operatorId:cleanOperator,
       };
     }
+    if(context.isProjectAdmin&&context.roleOverride==='hk-property'){
+      return {role:'property_admin',allowedStoreKeys:['rosewood-hk'],storeKey:'rosewood-hk',operatorId:cleanOperator};
+    }
     return {role:'global_admin',operatorId:cleanOperator};
   }
   if(context.isProjectAdmin){
+    if(context.roleOverride==='hk-property'){
+      return {role:'property_admin',allowedStoreKeys:['rosewood-hk'],storeKey:'rosewood-hk',operatorId:cleanOperator};
+    }
     return {role:'global_admin',operatorId:cleanOperator};
   }
   // Fail-closed: non-project-admin without an explicit Store manage-orders data fence cannot assume another hotel's storeKey.
@@ -371,4 +378,41 @@ export function advanceExternalDeliveryOrder(
     updatedAt:at,updatedBy:input.sourceSystem,orderVersionObserved:order.version!,
   };
   return validateOmsOperations({...data,deliveryOrders:(data.deliveryOrders||[]).map(row=>row.code===input.code?updated:row)},order.id);
+}
+
+export type NativeOrderSyncAction=
+  | {action:'changeOrderState';orderState:'Open'|'Confirmed'|'Complete'|'Cancelled'}
+  | {action:'changeShipmentState';shipmentState:'Pending'|'Partial'|'Shipped'};
+
+export function deriveNativeOrderSyncActions(
+  order:{orderState?:string;shipmentState?:string},
+  deliveryOrders?:DeliveryOrderRecord[]
+):NativeOrderSyncAction[]{
+  if(!deliveryOrders?.length||order.orderState==='Cancelled')return [];
+  const derived=deriveCustomerOrderStatus(deliveryOrders);
+  const actions:NativeOrderSyncAction[]=[];
+  if(derived==='Order Completed'){
+    if(order.shipmentState!=='Shipped')actions.push({action:'changeShipmentState',shipmentState:'Shipped'});
+    if(order.orderState!=='Complete')actions.push({action:'changeOrderState',orderState:'Complete'});
+    return actions;
+  }
+  if(derived==='Partially Fulfilled'){
+    if(order.shipmentState!=='Partial'&&order.shipmentState!=='Shipped'){
+      actions.push({action:'changeShipmentState',shipmentState:'Partial'});
+    }
+    if(order.orderState==='Open'||!order.orderState){
+      actions.push({action:'changeOrderState',orderState:'Confirmed'});
+    }
+    return actions;
+  }
+  const anyStarted=deliveryOrders.some(d=>d.status!=='Created'&&d.status!=='Email Requested');
+  if(anyStarted){
+    if(!order.shipmentState){
+      actions.push({action:'changeShipmentState',shipmentState:'Pending'});
+    }
+    if(order.orderState==='Open'||!order.orderState){
+      actions.push({action:'changeOrderState',orderState:'Confirmed'});
+    }
+  }
+  return actions;
 }

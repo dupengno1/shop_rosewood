@@ -310,3 +310,45 @@ test('Req 011 MC session RBAC: resolveOmsDeliveryOperatorActor binds Store dataF
  assert.throws(()=>bulkUpdatePropertyDeliveryOrders(o,ops,hkActor!,[{code:'DO-203',status:'Acknowledged'}],time),/only update delivery orders fulfilled by their own hotel/);
  assert.throws(()=>bulkUpdatePropertyDeliveryOrders(o,ops,{role:'property_admin',operatorId:'no-store'},[{code:'DO-202',status:'Acknowledged'}],time),/no authorized hotel Store/);
 });
+
+test('Project Admin roleOverride previews HK property scope without allowing non-admin escalation, and deriveNativeOrderSyncActions maps DO progress to native Order states',async()=>{
+ const {resolveOmsDeliveryOperatorActor,deriveNativeOrderSyncActions,createDeliveryOrderRecord,advanceExternalDeliveryOrder,bulkUpdatePropertyDeliveryOrders}=await import('./oms-domain');
+ const o=order();
+
+ // Project Admin can narrow to hk-property preview, while non-admin with Munich fence ignores hk-property override
+ const previewHk=resolveOmsDeliveryOperatorActor({operatorId:'admin-1',isProjectAdmin:true,roleOverride:'hk-property'});
+ assert.deepEqual(previewHk,{role:'property_admin',allowedStoreKeys:['rosewood-hk'],storeKey:'rosewood-hk',operatorId:'admin-1'});
+ const nonAdminMunich=resolveOmsDeliveryOperatorActor({
+  operatorId:'muc-staff',
+  isProjectAdmin:false,
+  roleOverride:'hk-property',
+  dataFences:{store:{orders:{canManageOrders:{values:['rosewood-munich']}}}},
+ });
+ assert.deepEqual(nonAdminMunich,{role:'property_admin',allowedStoreKeys:['rosewood-munich'],storeKey:'rosewood-munich',operatorId:'muc-staff'});
+
+ let ops=emptyOmsOperations(o.id);
+ ops=createDeliveryOrderRecord(o,ops,{id:id(81),code:'DO-301',fulfilmentMethod:'HomeDelivery',fulfilmentActor:'wms',warehouseOrLocation:'rw-warehouse-asia',items:[{lineItemId:id(2),sku:'RW-GLB-CANDLE-001',quantity:1}]},time);
+ ops=createDeliveryOrderRecord(o,ops,{id:id(82),code:'DO-302',fulfilmentMethod:'ClickAndCollect',fulfilmentActor:'property',fulfilmentStoreKey:'rosewood-hk',warehouseOrLocation:'rw-hotel-hk',items:[{lineItemId:id(2),sku:'PROP-HK-CAKE-007',quantity:1}]},time);
+ assert.deepEqual(deriveNativeOrderSyncActions({orderState:'Open',shipmentState:undefined},ops.deliveryOrders),[]);
+
+ // First acknowledgement -> Confirmed + Pending
+ ops=bulkUpdatePropertyDeliveryOrders(o,ops,previewHk!,[{code:'DO-302',status:'Acknowledged'}],time);
+ assert.deepEqual(deriveNativeOrderSyncActions({orderState:'Open',shipmentState:undefined},ops.deliveryOrders),[
+  {action:'changeShipmentState',shipmentState:'Pending'},
+  {action:'changeOrderState',orderState:'Confirmed'},
+ ]);
+
+ // One DO terminal -> Partial + Confirmed
+ ops=advanceExternalDeliveryOrder(o,ops,{code:'DO-301',sourceSystem:'WMS',status:'Goods Receipted',trackingNumber:'WMS-301'},time);
+ assert.deepEqual(deriveNativeOrderSyncActions({orderState:'Open',shipmentState:'Pending'},ops.deliveryOrders),[
+  {action:'changeShipmentState',shipmentState:'Partial'},
+  {action:'changeOrderState',orderState:'Confirmed'},
+ ]);
+
+ // All DOs terminal -> Shipped + Complete
+ ops=bulkUpdatePropertyDeliveryOrders(o,ops,previewHk!,[{code:'DO-302',status:'Goods Collected'}],time);
+ assert.deepEqual(deriveNativeOrderSyncActions({orderState:'Confirmed',shipmentState:'Partial'},ops.deliveryOrders),[
+  {action:'changeShipmentState',shipmentState:'Shipped'},
+  {action:'changeOrderState',orderState:'Complete'},
+ ]);
+});

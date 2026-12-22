@@ -213,7 +213,7 @@ function ApplicationWorkspace({module, project, canManage,canEditPrices,canPubli
     next.set(module === 'wms' ? 'sku' : 'record', value);
     history.push(hashLocation(location.pathname, next));
   }
-  if(module==='sales')return <SalesDashboardPanel/>;
+  if(module==='sales')return <SalesDashboardPanel allowedStores={inventoryPolicy.activeRoleView==='hk-property'?['rosewood-hk']:undefined}/>;
   if(module==='wms'&&wmsView==='products')return <Spacings.Stack scale="l">{wmsTabs}<ProductOperationsWorkbench project={project}/></Spacings.Stack>;
   if(module==='wms'&&(wmsView==='transfer'||wmsView==='count'))return <Spacings.Stack scale="l">{wmsTabs}<WmsWorkflows key={wmsView} canManage={canManage} mode={wmsView}/></Spacings.Stack>;
   if (!selected) return <Spacings.Stack scale="l">{wmsTabs}{module==='pim'&&<Spacings.Inline>
@@ -227,7 +227,7 @@ function ApplicationWorkspace({module, project, canManage,canEditPrices,canPubli
     {wmsTabs}
     <Spacings.Inline><SecondaryButton label="Back to List" onClick={back}/></Spacings.Inline>
     {!valid ? <ContentNotification type="error">The resource identifier is invalid. Return to the list and select it again.</ContentNotification> : module === 'oms' ?
-      <OrderPanel key={selected} id={selected} canManage={canManage} nativeUrl={nativeEntityUrl(project, 'orders', selected, window.location.origin)}/> : module === 'pim' ?
+      <OrderPanel key={selected} id={selected} canManage={canManage} roleOverride={inventoryPolicy.activeRoleView} nativeUrl={nativeEntityUrl(project, 'orders', selected, window.location.origin)}/> : module === 'pim' ?
       <ProductPanel key={selected} id={selected} canManage={canManage} canEditPrices={canEditPrices} canPublish={canPublish} inventoryPolicy={inventoryPolicy} nativeUrl={nativeEntityUrl(project, 'products', selected, window.location.origin)} mode="pim"/> :
       <Section title={`SKU · ${selected}`}>
         <VerifiedProductInventoryLinks sku={selected} project={project}/>
@@ -260,7 +260,7 @@ export default function ApplicationRoutes() {
     <Spacings.Stack scale="l">
       {!module || !project ? <ContentNotification type="error">The application or project context is unavailable. Reopen OMS, WMS or Sales Dashboard from the Merchant Center menu.</ContentNotification> :
         !canView ? <ContentNotification type="error">Your team does not have View permission for this application. Contact your Merchant Center administrator.</ContentNotification> : <React.Fragment>
-          {(module === 'wms' || module === 'pim') && <OperatorRoleSwitcher policy={inventoryPolicy} onSelectRole={selectRole}/>}
+          {(module === 'wms' || module === 'pim' || module === 'oms' || module === 'sales') && <OperatorRoleSwitcher policy={inventoryPolicy} onSelectRole={selectRole}/>}
           {!canManage && module !== 'sales' && <ContentNotification type="info">Read-only access. Saving requires View and edit permission for this application.</ContentNotification>}
           <ApplicationWorkspace key={`${project}/${entryPoint}`} module={module} project={project} canManage={canManage} canEditPrices={canEditPrices} canPublish={canPublish} inventoryPolicy={inventoryPolicy}/>
         </React.Fragment>}
