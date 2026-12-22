@@ -9,7 +9,7 @@ type Preview={kind:'price'|'adjust'|'publish'|'assortment'|'local-create';path:s
 export default function HotelManagement(){
   const api=useHotelManagementApi(),[context,setContext]=useState<Context>(),[store,setStore]=useState(''),[productId,setProductId]=useState(''),[inventoryId,setInventoryId]=useState('');
   const [product,setProduct]=useState<any>(),[inventory,setInventory]=useState<any>(),[selectedPrice,setSelectedPrice]=useState(''),[amount,setAmount]=useState(''),[quantity,setQuantity]=useState(''),[reason,setReason]=useState(''),[note,setNote]=useState(''),[reference,setReference]=useState('');
-  const [localKey,setLocalKey]=useState(''),[localSku,setLocalSku]=useState(''),[localNameEn,setLocalNameEn]=useState(''),[localDescEn,setLocalDescEn]=useState(''),[localSlugEn,setLocalSlugEn]=useState(''),[localCurrency,setLocalCurrency]=useState('HKD'),[localCentAmount,setLocalCentAmount]=useState(''),[localImageUrl,setLocalImageUrl]=useState(''),[localInitialStock,setLocalInitialStock]=useState(''),[localHomeDelivery,setLocalHomeDelivery]=useState(true),[localClickCollect,setLocalClickCollect]=useState(true),[localPublish,setLocalPublish]=useState(true);
+  const [localKey,setLocalKey]=useState(''),[localSku,setLocalSku]=useState(''),[localNameEn,setLocalNameEn]=useState(''),[localDescEn,setLocalDescEn]=useState(''),[localSlugEn,setLocalSlugEn]=useState(''),[localCurrency,setLocalCurrency]=useState('HKD'),[localCentAmount,setLocalCentAmount]=useState(''),[localImageUrl,setLocalImageUrl]=useState(''),[localInitialStock,setLocalInitialStock]=useState(''),[localProductType,setLocalProductType]=useState<'rw-general-merchandise'|'rw-perishable'|'rw-gift-card'>('rw-general-merchandise'),[localQuota,setLocalQuota]=useState('20'),[localGiftFormat,setLocalGiftFormat]=useState<'digital'|'physical'>('digital'),[localHomeDelivery,setLocalHomeDelivery]=useState(true),[localClickCollect,setLocalClickCollect]=useState(true),[localDigitalDelivery,setLocalDigitalDelivery]=useState(false),[localPublish,setLocalPublish]=useState(true);
   const [publication,setPublication]=useState<any>(),[preview,setPreview]=useState<Preview>(),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[error,setError] = useState(''),[message,setMessage]=useState('');
   const inFlight=React.useRef(false);
   const root=`/v1/stores/${store}`;
@@ -20,6 +20,7 @@ export default function HotelManagement(){
   function prepare(value:Preview){setPreview(value);setConfirmed(false);}
   function fillHkCocktailPreset(){
     const prefix=context?.newLocalSkuPrefix||'PROP-HK-';
+    setLocalProductType('rw-general-merchandise');
     setLocalKey('rw-hk-bottled-cocktail');
     setLocalSku(`${prefix}COCKTAIL-006`);
     setLocalSlugEn('darkside-bottled-cocktail-hk');
@@ -31,8 +32,27 @@ export default function HotelManagement(){
     setLocalInitialStock('18');
     setLocalHomeDelivery(true);
     setLocalClickCollect(true);
+    setLocalDigitalDelivery(false);
     setLocalPublish(true);
     if(!reason.trim())setReason('Launch HK exclusive bottled cocktail with opening hotel stock');
+  }
+  function fillHkPerishablePreset(){
+    const prefix=context?.newLocalSkuPrefix||'PROP-HK-';
+    setLocalProductType('rw-perishable');
+    setLocalKey('rw-hk-butterfly-tart');
+    setLocalSku(`${prefix}TART-007`);
+    setLocalSlugEn('butterfly-patisserie-tart-hk');
+    setLocalNameEn('Butterfly Patisserie Seasonal Tart');
+    setLocalDescEn('Freshly crafted daily patisserie tart governed by daily Product Quota instead of physical InventoryEntry.');
+    setLocalCurrency('HKD');
+    setLocalCentAmount('38000');
+    setLocalQuota('24');
+    setLocalInitialStock('');
+    setLocalHomeDelivery(false);
+    setLocalClickCollect(true);
+    setLocalDigitalDelivery(false);
+    setLocalPublish(true);
+    if(!reason.trim())setReason('Launch HK perishable tart with daily Product Quota');
   }
   const rows=product?[product.masterVariant,...product.variants].flatMap((variant:any)=>(variant.prices||[]).map((price:any)=>({variant,price,key:`${variant.id}:${price.id}`}))):[];
   const selected=rows.find((row:any)=>row.key===selectedPrice);
@@ -66,7 +86,25 @@ export default function HotelManagement(){
         {can('publish')&&<button onClick={()=>void run(async()=>{const review=await api<any>(`${root}/products/${productId}/publication-review`);setPublication(review);})}>Review full publication</button>}
       </fieldset>
       {can('local-product-manage')&&<fieldset disabled={busy||Boolean(preview)}><legend>2. Step 4 · Create HK property-exclusive local product ({context.newLocalSkuPrefix||'PROP-HK-'} prefix enforced)</legend>
-        <p><button type="button" onClick={fillHkCocktailPreset}>Pre-fill HK DarkSide Bottled Cocktail Demo</button></p>
+        <p><button type="button" onClick={fillHkCocktailPreset}>Pre-fill HK DarkSide Bottled Cocktail Demo</button>{' '}
+          <button type="button" onClick={fillHkPerishablePreset}>Pre-fill HK Butterfly Patisserie Tart (Perishable Quota)</button></p>
+        <p><label>Product Type <select value={localProductType} onChange={e=>{
+          const next=e.target.value as 'rw-general-merchandise'|'rw-perishable'|'rw-gift-card';
+          setLocalProductType(next);
+          if(next==='rw-perishable'){setLocalInitialStock('');setLocalDigitalDelivery(false);setLocalClickCollect(true);}
+          else if(next==='rw-gift-card'&&localGiftFormat==='digital'){setLocalInitialStock('');setLocalHomeDelivery(false);setLocalClickCollect(false);setLocalDigitalDelivery(true);}
+          else{setLocalDigitalDelivery(false);setLocalHomeDelivery(true);setLocalClickCollect(true);}
+        }}>
+          <option value="rw-general-merchandise">General Merchandise (Physical Hotel Stock)</option>
+          <option value="rw-perishable">Perishables (Product Quota · No InventoryEntry)</option>
+          <option value="rw-gift-card">Gift Card / Property Voucher</option>
+        </select></label>{' '}
+        {localProductType==='rw-gift-card'&&<label>Card Format <select value={localGiftFormat} onChange={e=>{
+          const fmt=e.target.value as 'digital'|'physical';
+          setLocalGiftFormat(fmt);
+          if(fmt==='digital'){setLocalInitialStock('');setLocalHomeDelivery(false);setLocalClickCollect(false);setLocalDigitalDelivery(true);}
+          else{setLocalDigitalDelivery(false);setLocalHomeDelivery(true);setLocalClickCollect(true);}
+        }}><option value="digital">Digital (DigitalDelivery)</option><option value="physical">Physical Card</option></select></label>}</p>
         <p><label>Product Key <input value={localKey} placeholder="rw-hk-bottled-cocktail" onChange={e=>setLocalKey(e.target.value)}/></label>{' '}
           <label>Local SKU <input value={localSku} placeholder={`${context.newLocalSkuPrefix||'PROP-HK-'}COCKTAIL-006`} onChange={e=>setLocalSku(e.target.value)}/></label>{' '}
           <label>URL Slug <input value={localSlugEn} placeholder="darkside-bottled-cocktail-hk" onChange={e=>setLocalSlugEn(e.target.value)}/></label></p>
@@ -74,16 +112,24 @@ export default function HotelManagement(){
           <label>Description <input value={localDescEn} onChange={e=>setLocalDescEn(e.target.value)}/></label></p>
         <p><label>Currency <input value={localCurrency} onChange={e=>setLocalCurrency(e.target.value.toUpperCase())}/></label>{' '}
           <label>Minor-unit amount (cents) <input inputMode="numeric" value={localCentAmount} onChange={e=>setLocalCentAmount(e.target.value)}/></label>{' '}
-          <label>Opening Hotel Stock (optional) <input inputMode="numeric" value={localInitialStock} placeholder="18" onChange={e=>setLocalInitialStock(e.target.value)}/></label></p>
+          {localProductType==='rw-perishable'
+            ? <label>Daily Product Quota <input inputMode="numeric" value={localQuota} placeholder="24" onChange={e=>setLocalQuota(e.target.value)}/></label>
+            : !(localProductType==='rw-gift-card'&&localGiftFormat==='digital')&&<label>Opening Hotel Stock (optional) <input inputMode="numeric" value={localInitialStock} placeholder="18" onChange={e=>setLocalInitialStock(e.target.value)}/></label>}</p>
         <p><label>Image URL (optional) <input value={localImageUrl} placeholder="https://..." onChange={e=>setLocalImageUrl(e.target.value)} style={{minWidth:320}}/></label></p>
         <p>Fulfilment methods:{' '}
-          <label><input type="checkbox" checked={localHomeDelivery} onChange={e=>setLocalHomeDelivery(e.target.checked)}/> Home Delivery</label>{' '}
-          <label><input type="checkbox" checked={localClickCollect} onChange={e=>setLocalClickCollect(e.target.checked)}/> Click &amp; Collect</label>{' '}
+          {!(localProductType==='rw-gift-card'&&localGiftFormat==='digital')&&<>
+            <label><input type="checkbox" checked={localHomeDelivery} onChange={e=>setLocalHomeDelivery(e.target.checked)}/> Home Delivery</label>{' '}
+            <label><input type="checkbox" checked={localClickCollect} onChange={e=>setLocalClickCollect(e.target.checked)}/> Click &amp; Collect</label>{' '}
+          </>}
+          {localProductType==='rw-gift-card'&&localGiftFormat==='digital'&&<label><input type="checkbox" checked={localDigitalDelivery} onChange={e=>setLocalDigitalDelivery(e.target.checked)}/> Digital Delivery</label>}{' '}
           <label><input type="checkbox" checked={localPublish} onChange={e=>setLocalPublish(e.target.checked)}/> Publish immediately</label></p>
-        <button disabled={!localKey||!localSku||!localNameEn||!localSlugEn||!/^\d+$/.test(localCentAmount)||Boolean(localInitialStock.trim()&&!/^\d+$/.test(localInitialStock.trim()))||(!localHomeDelivery&&!localClickCollect)||!reason.trim()||!context.distributionChannels?.length} onClick={()=>{
-          const methods=[...(localHomeDelivery?['HomeDelivery']:[]),...(localClickCollect?['ClickAndCollect']:[])];
-          const hasOpeningStock=Boolean(localInitialStock.trim())&&Boolean(context.editableSupplyChannels?.length);
-          prepare({kind:'local-create',path:`${root}/local-products`,body:{key:localKey.trim(),sku:localSku.trim(),name:{en:localNameEn.trim()},description:{en:localDescEn.trim()},slug:{en:localSlugEn.trim()},currency:localCurrency.trim(),centAmount:Number(localCentAmount),distributionChannelId:context.distributionChannels![0],eligibleFulfilmentMethods:methods,publish:localPublish,reason,...(localImageUrl.trim()&&{imageUrl:localImageUrl.trim()}),...(hasOpeningStock&&{initialStockQuantity:Number(localInitialStock.trim()),supplyChannelId:context.editableSupplyChannels![0]})},description:`Create property-exclusive product ${localSku.trim()} (${localNameEn.trim()}) scoped strictly to ${store} local selection with fulfilment [${methods.join(', ')}]${hasOpeningStock?` and opening hotel stock ${localInitialStock.trim()}`:''}.`});
+        <button disabled={!localKey||!localSku||!localNameEn||!localSlugEn||!/^\d+$/.test(localCentAmount)||(localProductType==='rw-perishable'&&!/^\d+$/.test(localQuota.trim()))||Boolean(localProductType!=='rw-perishable'&&localInitialStock.trim()&&!/^\d+$/.test(localInitialStock.trim()))||(!localHomeDelivery&&!localClickCollect&&!localDigitalDelivery)||!reason.trim()||!context.distributionChannels?.length} onClick={()=>{
+          const methods=localProductType==='rw-gift-card'&&localGiftFormat==='digital'
+            ? (localDigitalDelivery?['DigitalDelivery']:[])
+            : [...(localHomeDelivery?['HomeDelivery']:[]),...(localClickCollect?['ClickAndCollect']:[])];
+          const allowStock=localProductType==='rw-general-merchandise'||(localProductType==='rw-gift-card'&&localGiftFormat==='physical');
+          const hasOpeningStock=allowStock&&Boolean(localInitialStock.trim())&&Boolean(context.editableSupplyChannels?.length);
+          prepare({kind:'local-create',path:`${root}/local-products`,body:{key:localKey.trim(),sku:localSku.trim(),productTypeKey:localProductType,name:{en:localNameEn.trim()},description:{en:localDescEn.trim()},slug:{en:localSlugEn.trim()},currency:localCurrency.trim(),centAmount:Number(localCentAmount),distributionChannelId:context.distributionChannels![0],eligibleFulfilmentMethods:methods,publish:localPublish,reason,...(localProductType==='rw-perishable'&&{productQuota:Number(localQuota.trim())}),...(localProductType==='rw-gift-card'&&{giftCardFormat:localGiftFormat}),...(localImageUrl.trim()&&{imageUrl:localImageUrl.trim()}),...(hasOpeningStock&&{initialStockQuantity:Number(localInitialStock.trim()),supplyChannelId:context.editableSupplyChannels![0]})},description:`Create property-exclusive ${localProductType} product ${localSku.trim()} (${localNameEn.trim()}) scoped strictly to ${store} local selection with fulfilment [${methods.join(', ')}]${localProductType==='rw-perishable'?` and daily Product Quota ${localQuota.trim()}`:hasOpeningStock?` and opening hotel stock ${localInitialStock.trim()}`:''}.`});
         }}>Review local product creation</button>
       </fieldset>}
       <fieldset disabled={busy||Boolean(preview)}><legend>3. Inventory inspection &amp; hotel stock adjustment</legend>

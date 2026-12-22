@@ -20,6 +20,15 @@ test('API access rejects URL traversal and channel writes',()=>{
 test('catalog membership lookup is read-only and does not grant product selection mutations',()=>{
  assert.doesNotThrow(()=>validateCommerceRequest('product-selections/key=rosewood-us-catalog/products?limit=100'));
  assert.throws(()=>validateCommerceRequest('product-selections/key=rosewood-us-catalog',{version:1,actions:[]}));
+ assert.throws(()=>validateCommerceRequest('product-selections/key=rosewood-global-shared',{version:1,actions:[{action:'addProduct',product:{typeId:'product',id:key}}]}));
+ assert.doesNotThrow(()=>validateCommerceRequest('product-selections/key=rosewood-hk-curated',{version:1,actions:[{action:'addProduct',product:{typeId:'product',id:key}}]}));
+ assert.doesNotThrow(()=>validateCommerceRequest('product-selections/key=rosewood-hk-local',{version:1,actions:[{action:'removeProduct',product:{typeId:'product',id:key}}]}));
+ assert.doesNotThrow(()=>validateCommerceRequest('customer-groups?limit=100'));
+ assert.throws(()=>validateCommerceRequest('customer-groups',{key:'new'}));
+ assert.doesNotThrow(()=>validateCommerceRequest('custom-objects/rw-perishable-quota-ledger/PROP-HK-CAKE-007_2026-12-22'));
+ assert.doesNotThrow(()=>validateCommerceRequest('custom-objects',{container:'rw-perishable-quota-ledger',key:'PROP-HK-CAKE-007_2026-12-22',version:0,value:{consumed:2}}));
+ assert.doesNotThrow(()=>validateCommerceRequest('product-discounts?where=isActive%3Dtrue&limit=25'));
+ assert.throws(()=>validateCommerceRequest('product-discounts',{name:{en:'Illegal write'}}));
 });
 test('only an exact source Cart UUID and reservation expansion are allowed read-only',()=>{
  const path=`carts/${key}?expand=lineItems[*].reservation.inventoryEntry.supplyChannel`;

@@ -14,10 +14,12 @@ export default {
   },
   "oAuthScopes": {
     "view": [
-      "view_products"
+      "view_products",
+      "view_product_selections"
     ],
     "manage": [
-      "manage_products"
+      "manage_products",
+      "manage_product_selections"
     ]
   },
   "additionalOAuthScopes": [

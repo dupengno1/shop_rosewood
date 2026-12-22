@@ -30,7 +30,7 @@ type Marker={id:string;collection:'allocations'|'returns'|'refunds'|'consignment
 type Preview={actorId?:string;orderVersion:number;documentVersion:number;summary:string;marker:Marker;build?:(order:OmsOrder,data:OmsOperations,inventory?:OmsInventory)=>OmsOperations;inventory?:OmsInventory;receiptId?:string};
 const statuses:Record<string,string>={planned:'Planned — not reserved',cancelled:'Cancelled',requested:'Requested — awaiting execution',receiving:'Receipt reconciliation required',received:'Receipt recorded',executing:'Execution pending',completed:'Completed',rejected:'Rejected'};
 
-export default function OrderOperations({order:initialOrder,canManage,roleOverride,onReload,onBusyChange}:{order:OmsOrder;canManage:boolean;roleOverride?:'global'|'hk-property'|null;onReload?:()=>void|Promise<void>;onBusyChange?:(busy:boolean)=>void}){
+export default function OrderOperations({order:initialOrder,canManage,roleOverride,onReload,onBusyChange}:{order:OmsOrder;canManage:boolean;roleOverride?:'global'|'hk-property'|'munich-property'|null;onReload?:()=>void|Promise<void>;onBusyChange?:(busy:boolean)=>void}){
   const {operatorId,isProjectAdmin,dataFences}=useApplicationContext(context=>({
     operatorId:context.user?.id,
     isProjectAdmin:Boolean(context.project?.isUserAdminOfCurrentProject),

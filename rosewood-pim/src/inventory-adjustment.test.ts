@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  INVENTORY_ADJUSTMENT_TYPE_ID, buildInventoryAdjustment, computeSimulatedWmsTarget, inventoryAdjustmentBlock,
-  latestInventoryAdjustment, previewInventoryAdjustment, resolveInventoryOperatorPolicy, resolveInventoryRowWritePolicy,
+  INVENTORY_ADJUSTMENT_TYPE_ID, assertWmsWorkflowChannelPolicy, buildInventoryAdjustment, computeSimulatedWmsTarget, inventoryAdjustmentBlock,
+  latestInventoryAdjustment, previewInventoryAdjustment, resolveAdjustedStockQuantity, resolveInventoryOperatorPolicy, resolveInventoryRowWritePolicy,
   type InventoryAdjustmentEntry,
 } from './inventory-adjustment';
 
@@ -166,4 +166,20 @@ test('operator policy derives HK Property Admin vs Global Admin per-channel writ
   assert.equal(nonAdminAttempt.canSwitchRoleView, false);
   assert.equal(nonAdminAttempt.isGlobalAdmin, false);
   assert.equal(nonAdminAttempt.roleLabel, 'HK Property Admin (rosewood-hk)');
+
+  // 010: Idempotent authoritative WMS feed & add/deduct stock adjustment modes
+  assert.equal(computeSimulatedWmsTarget('rw-warehouse-asia', 8, 'RW-GLB-CANDLE-001'), 12);
+  assert.equal(computeSimulatedWmsTarget('rw-warehouse-asia', 12, 'RW-GLB-CANDLE-001'), 12);
+  assert.equal(resolveAdjustedStockQuantity(18, 'add', '5'), 23);
+  assert.equal(resolveAdjustedStockQuantity(18, 'deduct', '4'), 14);
+  assert.equal(resolveAdjustedStockQuantity(18, 'set', '10'), 10);
+  assert.throws(() => resolveAdjustedStockQuantity(5, 'deduct', '6'), /不能超过当前在库量/);
+
+  // Munich Property Admin role override & WMS workflow channel bypass prevention (Step 7)
+  const switchedMunich = resolveInventoryOperatorPolicy({isProjectAdmin: true, roleOverride: 'munich-property'});
+  assert.equal(switchedMunich.activeRoleView, 'munich-property');
+  assert.deepEqual(switchedMunich.editableChannelKeys, ['rw-hotel-munich']);
+  assert.doesNotThrow(() => assertWmsWorkflowChannelPolicy({sku: 'PROP-MUC-MERCH-001', supplyChannel: {obj: {key: 'rw-hotel-munich'}}}, switchedMunich));
+  assert.throws(() => assertWmsWorkflowChannelPolicy({sku: 'PROP-HK-COCKTAIL-006', supplyChannel: {obj: {key: 'rw-hotel-hk'}}}, globalPolicy), /不可由 Global Admin 执行盘点或调拨/);
+  assert.throws(() => assertWmsWorkflowChannelPolicy({sku: 'RW-GLB-CANDLE-001', supplyChannel: {obj: {key: 'rw-warehouse-asia'}}}, hkPolicy), /不可由 HK Property Admin/);
 });

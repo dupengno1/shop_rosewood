@@ -45,7 +45,7 @@ export default function Routes() {
   return <React.Fragment><Spacings.Stack scale="l">
     <Text.Headline as="h2">Rosewood Operations</Text.Headline>
     <Text.Detail>Operational information for the current Merchant Center project.</Text.Detail>
-    {context.kind === 'product' && <OperatorRoleSwitcher policy={inventoryPolicy} onSelectRole={selectRole}/>}
+    {(context.kind === 'product' || context.kind === 'order') && <OperatorRoleSwitcher policy={inventoryPolicy} onSelectRole={selectRole}/>}
     {diagnosticPath && <Section title="Support diagnostics">
       <Text.Detail>Source: registered configuration supplied by the Merchant Center Custom View context.</Text.Detail>
       <Text.Detail>Custom View ID：{customViewConfig.id}</Text.Detail>
@@ -57,7 +57,7 @@ export default function Routes() {
     {!canManage && <ContentNotification type="info">Read-only access. Saving requires View and edit permission for this Custom View.</ContentNotification>}
     {context.kind === 'product' && context.inventoryId ? <Section title="WMS · Inventory Record"><InventoryPanel key={context.inventoryId} entryId={context.inventoryId} canManage={canManage} {...inventoryPolicy}/></Section> :
       context.kind === 'product' && context.id ? <ProductPanel key={`${context.id}:${context.variantId || ''}`} id={context.id} variantId={context.variantId} nativeUrl={context.nativeUrl || hostUrl} canManage={canManage} canEditPrices={canEditPrices} canPublish={canPublish} inventoryPolicy={inventoryPolicy}/> :
-      context.kind === 'order' && context.id ? <OrderPanel key={context.id} id={context.id} nativeUrl={context.nativeUrl || hostUrl} canManage={canManage}/> :
+      context.kind === 'order' && context.id ? <OrderPanel key={context.id} id={context.id} nativeUrl={context.nativeUrl || hostUrl} canManage={canManage} roleOverride={inventoryPolicy.activeRoleView}/> :
       <ContentNotification type="info">Open this panel from a product, variant inventory or order details page.</ContentNotification>}
   </Spacings.Stack></React.Fragment>;
 }

@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   parseHostUrl, productQuality, fulfillmentLines, buildDeliveryAction,
-  inventoryChange, errorMessage, type ProductResource, type OrderResource,
+  inventoryChange, errorMessage, extractProductGovernanceMeta, resolveProductEditPermissions,
+  type ProductResource, type OrderResource,
 } from './domain';
 
 const project = 'rosewood-shop-demorosewood-shop-demo';
@@ -159,4 +160,91 @@ test('conflict messages require a reload and keep the update unapplied', () => {
   assert.match(errorMessage({ statusCode: 409 }), /Reload the latest version/);
   assert.match(errorMessage({ body: { errors: [{ code: 'ConcurrentModification' }] } }), /not applied/);
   assert.equal(errorMessage(new Error('Network unavailable')), 'Network unavailable');
+});
+
+test('002/003/004/005: origin-aware product permissions distinguish Global vs own-property vs other-property products and enforce SKU range checks', () => {
+  const globalCandle: ProductResource = {
+    priceMode: 'Embedded',
+    masterData: {
+      published: true,
+      staged: {
+        name: { en: 'Signature candle' },
+        description: { en: 'Global candle' },
+        masterVariant: {
+          id: 1,
+          sku: 'RW-GLB-CANDLE-001',
+          images: [{ url: 'https://example.test/c.jpg' }],
+          prices: [{ value: { centAmount: 9500, currencyCode: 'USD' } }],
+          attributes: [
+            { name: 'productOrigin', value: { key: 'global' } },
+            { name: 'eligibleFulfilmentMethods', value: [{ key: 'HomeDelivery' }] },
+          ],
+        },
+        variants: [],
+      },
+    },
+  };
+  const hkCocktail: ProductResource = {
+    priceMode: 'Embedded',
+    masterData: {
+      published: true,
+      staged: {
+        name: { en: 'Bottled cocktail' },
+        description: { en: 'HK exclusive' },
+        masterVariant: {
+          id: 1,
+          sku: 'PROP-HK-COCKTAIL-006',
+          images: [{ url: 'https://example.test/hk.jpg' }],
+          prices: [{ value: { centAmount: 68000, currencyCode: 'HKD' } }],
+          attributes: [
+            { name: 'productOrigin', value: { key: 'property' } },
+            { name: 'ownerStoreKey', value: 'rosewood-hk' },
+            { name: 'eligibleFulfilmentMethods', value: [{ key: 'HomeDelivery' }, { key: 'ClickAndCollect' }] },
+          ],
+        },
+        variants: [],
+      },
+    },
+  };
+
+  const hkPolicy = { isGlobalAdmin: false, activeRoleView: 'hk-property', editableChannelKeys: ['rw-hotel-hk'], roleLabel: 'HK Property Admin (rosewood-hk)' };
+  const globalPolicy = { isGlobalAdmin: true, activeRoleView: 'global', roleLabel: 'Global Admin' };
+  const grants = { canManage: true, canEditPrices: true, canPublish: true };
+
+  // HK Property Admin on global product: read-only details/price/publish, CAN toggle curated assortment
+  const hkOnGlobal = resolveProductEditPermissions(globalCandle, hkPolicy, grants);
+  assert.equal(hkOnGlobal.canEditMasterAndFulfilment, false);
+  assert.equal(hkOnGlobal.canEditPrices, false);
+  assert.equal(hkOnGlobal.canEditB2bPrices, false);
+  assert.equal(hkOnGlobal.canPublish, false);
+  assert.equal(hkOnGlobal.canToggleCuratedAssortment, true);
+  assert.equal(hkOnGlobal.curatedSelectionKey, 'rosewood-hk-curated');
+
+  // HK Property Admin on own HK local product: CAN edit details/fulfilment/price/publish!
+  const hkOnLocal = resolveProductEditPermissions(hkCocktail, hkPolicy, grants);
+  assert.equal(hkOnLocal.canEditMasterAndFulfilment, true);
+  assert.equal(hkOnLocal.canEditPrices, true);
+  assert.equal(hkOnLocal.canPublish, true);
+  assert.equal(hkOnLocal.canToggleCuratedAssortment, false);
+
+  // Global Admin on HK local product: strictly read-only
+  const globalOnLocal = resolveProductEditPermissions(hkCocktail, globalPolicy, grants);
+  assert.equal(globalOnLocal.canEditMasterAndFulfilment, false);
+  assert.equal(globalOnLocal.canEditPrices, false);
+  assert.equal(globalOnLocal.canPublish, false);
+
+  // Global Admin on global product: full edit + B2B dated prices
+  const globalOnGlobal = resolveProductEditPermissions(globalCandle, globalPolicy, grants);
+  assert.equal(globalOnGlobal.canEditMasterAndFulfilment, true);
+  assert.equal(globalOnGlobal.canEditPrices, true);
+  assert.equal(globalOnGlobal.canEditB2bPrices, true);
+  assert.equal(globalOnGlobal.canPublish, true);
+
+  // SKU prefix violations block readyToPublish
+  const badProperty = structuredClone(hkCocktail);
+  badProperty.masterData!.staged!.masterVariant!.sku = 'PROP-MUC-WRONG-01';
+  const badPropQuality = productQuality(badProperty);
+  assert.equal(badPropQuality.readyToPublish, false);
+  assert.ok(badPropQuality.issues.some(i => i.code === 'invalid-property-sku-prefix'));
+  assert.equal(extractProductGovernanceMeta(hkCocktail).variants[0].eligibleFulfilmentMethods.length, 2);
 });

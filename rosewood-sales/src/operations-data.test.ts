@@ -85,3 +85,19 @@ test('new hotel supply channels are discovered and same display names never merg
  assert.equal(groups.length,3);assert.deepEqual(groups.map(group=>group.rows[0].availableQuantity),[8,15,2]);
  assert.equal(groups[0].label,'Hotel stock (rw-hotel-one)');assert.equal(groups[1].label,'Hotel stock (rw-hotel-two)');assert.equal(groups[2].label,'Unscoped Project inventory');
 });
+
+test('007: productOperationalData recognizes quota-managed Perishables and dual-variant Gift Cards without false Unknown status',()=>{
+ const cakeData={name:{en:'Cake'},masterVariant:{id:1,sku:'PROP-HK-CAKE-007',attributes:[{name:'productOrigin',value:{key:'property'}},{name:'ownerStoreKey',value:'rosewood-hk'},{name:'productQuota',value:8},{name:'eligibleFulfilmentMethods',value:[{key:'ClickAndCollect'}]}]},variants:[]};
+ const cake:Product={id:'cake',key:'rw-hk-cake',version:1,masterData:{current:cakeData,staged:cakeData,published:true,hasStagedChanges:false}};
+ const cakeOps=productOperationalData(cake,[]);
+ assert.equal(cakeOps.perishable,true);
+ assert.equal(cakeOps.totalQuota,8);
+ assert.equal(cakeOps.strategy,'Daily Product Quota');
+
+ const giftData={name:{en:'Rosewood Gift Card'},masterVariant:{id:1,sku:'RW-GLB-EGIFT-004',attributes:[{name:'productOrigin',value:{key:'global'}},{name:'giftCardFormat',value:{key:'digital'}},{name:'eligibleFulfilmentMethods',value:[{key:'DigitalDelivery'}]}]},variants:[{id:2,sku:'RW-GLB-PGIFT-005',attributes:[{name:'productOrigin',value:{key:'global'}},{name:'giftCardFormat',value:{key:'physical'}},{name:'eligibleFulfilmentMethods',value:[{key:'HomeDelivery'}]}]}]};
+ const gift:Product={id:'gift',key:'rw-target-gift-card',version:1,masterData:{current:giftData,staged:giftData,published:true,hasStagedChanges:false}};
+ const giftOps=productOperationalData(gift,[{...entry(25,25,'rw-warehouse-asia'),sku:'RW-GLB-PGIFT-005'}]);
+ assert.equal(giftOps.digital,false);
+ assert.equal(giftOps.summary.status,'In Stock');
+ assert.equal(giftOps.summary.available,25);
+});

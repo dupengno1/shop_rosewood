@@ -26,12 +26,42 @@ const SIMULATED_WMS_DELTAS: Record<string, number> = {
   'rw-warehouse-us': 4,
 };
 
-export function computeSimulatedWmsTarget(channelKey: string | undefined, currentOnStock: number): number {
+export const AUTHORITATIVE_SIMULATED_WMS_FEED: Record<string, Record<string, number>> = {
+  'RW-GLB-CANDLE-001': {'rw-warehouse-asia': 12, 'rw-warehouse-eu': 16, 'rw-warehouse-us': 24},
+  'RW-GLB-BEACHBAT-002': {'rw-warehouse-asia': 12, 'rw-warehouse-eu': 8, 'rw-warehouse-us': 14},
+  'RW-GLB-TANK-003': {'rw-warehouse-asia': 0, 'rw-warehouse-eu': 11, 'rw-warehouse-us': 15},
+  'RW-GLB-PGIFT-005': {'rw-warehouse-asia': 25, 'rw-warehouse-eu': 25, 'rw-warehouse-us': 40},
+};
+
+export const DEMO_BASELINE_REGIONAL_FEED: Record<string, Record<string, number>> = {
+  'RW-GLB-CANDLE-001': {'rw-warehouse-asia': 8, 'rw-warehouse-eu': 14, 'rw-warehouse-us': 20},
+};
+
+export type StockAdjustmentMode = 'set' | 'add' | 'deduct';
+
+export function resolveAdjustedStockQuantity(before: number, mode: StockAdjustmentMode, rawInput: string | number): number {
+  const str = String(rawInput ?? '').trim();
+  if (!/^\d+$/.test(str)) throw new Error('请输入非负整数数量。');
+  const parsed = Number(str);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) throw new Error('数量必须是安全非负整数。');
+  if (mode === 'set') return parsed;
+  if (parsed === 0) throw new Error(mode === 'add' ? '请输入大于 0 的入库增加数量。' : '请输入大于 0 的出库扣减数量。');
+  const target = mode === 'add' ? before + parsed : before - parsed;
+  if (!Number.isSafeInteger(target) || target < 0) {
+    throw new Error(`扣减数量（${parsed}）不能超过当前在库量（${before}）。`);
+  }
+  return target;
+}
+
+export function computeSimulatedWmsTarget(channelKey: string | undefined, currentOnStock: number, sku?: string): number {
+  if (sku && channelKey && AUTHORITATIVE_SIMULATED_WMS_FEED[sku] && Object.prototype.hasOwnProperty.call(AUTHORITATIVE_SIMULATED_WMS_FEED[sku], channelKey)) {
+    return AUTHORITATIVE_SIMULATED_WMS_FEED[sku][channelKey];
+  }
   const delta = channelKey ? (SIMULATED_WMS_DELTAS[channelKey] ?? 2) : 2;
   return currentOnStock + delta;
 }
 
-export type OperatorRoleView = 'global' | 'hk-property';
+export type OperatorRoleView = 'global' | 'hk-property' | 'munich-property';
 
 export const OPERATOR_ROLE_VIEW_STORAGE_KEY = 'rw.mc.operatorRoleView.v1';
 
@@ -39,7 +69,7 @@ export function readStoredOperatorRoleView(): OperatorRoleView | null {
   try {
     if (typeof window === 'undefined' || !window.sessionStorage) return null;
     const raw = window.sessionStorage.getItem(OPERATOR_ROLE_VIEW_STORAGE_KEY);
-    return raw === 'hk-property' || raw === 'global' ? raw : null;
+    return raw === 'hk-property' || raw === 'munich-property' || raw === 'global' ? raw : null;
   } catch {
     return null;
   }
@@ -80,6 +110,16 @@ export function resolveInventoryOperatorPolicy(context: {
         canSwitchRoleView: true,
       };
     }
+    if (context.roleOverride === 'munich-property') {
+      return {
+        isGlobalAdmin: false,
+        editableChannelKeys: [...HOTEL_STORE_LOCAL_CHANNELS['rosewood-munich']],
+        lockRegionalToWms: true,
+        roleLabel: 'Munich Property Admin (rosewood-munich)',
+        activeRoleView: 'munich-property',
+        canSwitchRoleView: true,
+      };
+    }
     return {
       isGlobalAdmin: true,
       lockRegionalToWms: true,
@@ -107,8 +147,11 @@ export function resolveInventoryOperatorPolicy(context: {
     const editableChannelKeys = [...new Set(hotelStoreKeys.flatMap(key => HOTEL_STORE_LOCAL_CHANNELS[key]))];
     const roleLabel = hotelStoreKeys.length === 1 && hotelStoreKeys[0] === 'rosewood-hk'
       ? 'HK Property Admin (rosewood-hk)'
-      : `Property Admin (${hotelStoreKeys.join(', ')})`;
-    return {isGlobalAdmin: false, editableChannelKeys, lockRegionalToWms: true, roleLabel, activeRoleView: 'hk-property', canSwitchRoleView: false};
+      : hotelStoreKeys.length === 1 && hotelStoreKeys[0] === 'rosewood-munich'
+        ? 'Munich Property Admin (rosewood-munich)'
+        : `Property Admin (${hotelStoreKeys.join(', ')})`;
+    const activeRoleView: OperatorRoleView = hotelStoreKeys.length === 1 && hotelStoreKeys[0] === 'rosewood-munich' ? 'munich-property' : 'hk-property';
+    return {isGlobalAdmin: false, editableChannelKeys, lockRegionalToWms: true, roleLabel, activeRoleView, canSwitchRoleView: false};
   }
   if (hasGlobalFence) {
     return {isGlobalAdmin: true, lockRegionalToWms: true, roleLabel: 'Global Admin', activeRoleView: 'global', canSwitchRoleView: false};
@@ -138,6 +181,19 @@ export function resolveInventoryRowWritePolicy(
     return {canManualAdjust: false, blockReason: '全球商品禁止写入酒店自有仓'};
   }
   return {canManualAdjust: true};
+}
+
+export function assertWmsWorkflowChannelPolicy(
+  row: {sku?: string; supplyChannel?: {id?: string; obj?: {key?: string}}},
+  policy?: {isGlobalAdmin?: boolean; editableChannelKeys?: string[]; lockRegionalToWms?: boolean; roleLabel?: string},
+  contextLabel = '当前库位',
+): void {
+  if (!policy) return;
+  const check = resolveInventoryRowWritePolicy(row, policy);
+  if (!check.canManualAdjust) {
+    const channelKey = row.supplyChannel?.obj?.key || row.supplyChannel?.id || 'unscoped';
+    throw new Error(`${contextLabel}（${channelKey}）不可由 ${policy.roleLabel || '当前角色'} 执行盘点或调拨：${check.blockReason || '只读权限'}`);
+  }
 }
 export type InventoryAdjustmentReason = typeof INVENTORY_ADJUSTMENT_REASONS[number]['value'];
 export type InventoryAdjustmentInput = {reason: string; note?: string; reference?: string};

@@ -273,7 +273,7 @@ export function resolveOmsDeliveryOperatorActor(context:{
   operatorId?:string|null;
   isProjectAdmin?:boolean;
   dataFences?:OmsOrderManageFenceInput;
-  roleOverride?:'global'|'hk-property'|null;
+  roleOverride?:'global'|'hk-property'|'munich-property'|null;
 }):OmsDeliveryOperatorActor|null{
   const cleanOperator=typeof context.operatorId==='string'?context.operatorId.trim():'';
   if(!cleanOperator)return null;
@@ -293,11 +293,17 @@ export function resolveOmsDeliveryOperatorActor(context:{
     if(context.isProjectAdmin&&context.roleOverride==='hk-property'){
       return {role:'property_admin',allowedStoreKeys:['rosewood-hk'],storeKey:'rosewood-hk',operatorId:cleanOperator};
     }
+    if(context.isProjectAdmin&&context.roleOverride==='munich-property'){
+      return {role:'property_admin',allowedStoreKeys:['rosewood-munich'],storeKey:'rosewood-munich',operatorId:cleanOperator};
+    }
     return {role:'global_admin',operatorId:cleanOperator};
   }
   if(context.isProjectAdmin){
     if(context.roleOverride==='hk-property'){
       return {role:'property_admin',allowedStoreKeys:['rosewood-hk'],storeKey:'rosewood-hk',operatorId:cleanOperator};
+    }
+    if(context.roleOverride==='munich-property'){
+      return {role:'property_admin',allowedStoreKeys:['rosewood-munich'],storeKey:'rosewood-munich',operatorId:cleanOperator};
     }
     return {role:'global_admin',operatorId:cleanOperator};
   }

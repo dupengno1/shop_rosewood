@@ -1,6 +1,6 @@
 import type {Inventory,Order,Product} from './api';
 import {classifyFulfillment} from './fulfillment-classification';
-import {localized} from './domain';
+import {extractProductGovernanceMeta,localized} from './domain';
 import {configuredPrimaryWarehouse,fulfilmentWarehouseLabel,lineFulfilmentWarehouse,nativePrimaryWarehouse,productInfo,warehouseName} from './fulfilment-warehouse';
 export {DIGITAL_DELIVERY,PRIMARY_WAREHOUSE_ATTRIBUTE,warehouseName,warehouseNames,lineFulfilmentWarehouse} from './fulfilment-warehouse';
 export type InventorySummary={available:number|null;reserved:number|null;onStock:number|null;status:'In Stock'|'Low Stock'|'Out of Stock'|'Unknown'};
@@ -22,19 +22,38 @@ export function inventorySummary(rows:Inventory[],complete=true):InventorySummar
 const strategies:Record<string,string>={'primary-only':'Primary warehouse only',digital:'Digital delivery','Nearest Available Warehouse':'Nearest available warehouse'};
 export function productOperationalData(product:Product,inventory:Inventory[],complete=true){
   const staged=product.masterData.staged,variants=[staged.masterVariant,...staged.variants],info=productInfo(staged.masterVariant.attributes);
+  const governance=extractProductGovernanceMeta(product);
   const fulfillment=info.fulfillment&&typeof info.fulfillment==='object'?info.fulfillment as Record<string,unknown>:{};
-  const digital=info.kind==='digital';
+  const allVariantsDigital=governance.variants.length>0&&governance.variants.every(v=>v.giftCardFormat==='digital'||(v.eligibleFulfilmentMethods.length===1&&v.eligibleFulfilmentMethods[0]==='DigitalDelivery'));
+  const digital=info.kind==='digital'||allVariantsDigital;
+  const perishable=governance.isPerishable;
+  const totalQuota=perishable?governance.variants.reduce((sum,v)=>sum+(v.productQuota??0),0):null;
   const observedSkus=new Set(inventory.map(row=>row.sku));
-  const allVariantsObserved=variants.every(variant=>Boolean(variant.sku)&&observedSkus.has(variant.sku!));
+  const physicalVariants=variants.filter(v=>{
+    const meta=governance.variants.find(gv=>gv.id===v.id||gv.sku===v.sku);
+    return meta?.giftCardFormat!=='digital'&&!(meta?.eligibleFulfilmentMethods.length===1&&meta.eligibleFulfilmentMethods[0]==='DigitalDelivery');
+  });
+  const allVariantsObserved=physicalVariants.length>0&&physicalVariants.every(variant=>Boolean(variant.sku)&&observedSkus.has(variant.sku!));
   const name=localized(staged.name)||localized(product.masterData.current?.name)||product.key||product.id;
   const configured=configuredPrimaryWarehouse(staged.masterVariant.attributes);
   const native=nativePrimaryWarehouse(staged.attributes as {name:string;value?:unknown}[]|undefined);
+  const derivedPrimaryWarehouse=configured.label!=='Not configured'
+    ? configured.label
+    : digital
+      ? 'Digital Delivery'
+      : governance.productOrigin==='property'&&governance.ownerStoreKey
+        ? `${governance.ownerStoreKey} (${perishable?'Kitchen Quota':'Hotel Local Stock'})`
+        : governance.productOrigin==='global'
+          ? 'Regional Warehouses (Asia / EU / US)'
+          : configured.label;
   return {id:product.id,key:product.key||product.id,name,image:staged.masterVariant.images?.[0]?.url,
-    digital,primaryWarehouse:configured.label,primaryWarehouseKey:configured.key,
+    digital,perishable,totalQuota,productOrigin:governance.productOrigin,ownerStoreKey:governance.ownerStoreKey,
+    variantGovernance:governance.variants,
+    primaryWarehouse:derivedPrimaryWarehouse,primaryWarehouseKey:configured.key,
     // The native attribute mirrors the configuration; a difference must be visible, never silently preferred.
     nativePrimaryWarehouse:native?.label??null,primaryWarehouseMismatch:Boolean(native&&native.key!==configured.key),
-    fallbackWarehouse:typeof fulfillment.fallbackWarehouse==='string'&&fulfillment.fallbackWarehouse?fulfilmentWarehouseLabel(fulfillment.fallbackWarehouse):digital?'Not applicable':'Not configured',
-    strategy:typeof fulfillment.strategy==='string'?strategies[fulfillment.strategy]||fulfillment.strategy:digital?strategies.digital:'Not configured',
+    fallbackWarehouse:typeof fulfillment.fallbackWarehouse==='string'&&fulfillment.fallbackWarehouse?fulfilmentWarehouseLabel(fulfillment.fallbackWarehouse):digital||perishable?'Not applicable':'Not configured',
+    strategy:typeof fulfillment.strategy==='string'?strategies[fulfillment.strategy]||fulfillment.strategy:digital?strategies.digital:perishable?'Daily Product Quota':governance.productOrigin==='global'?'Regional WMS priority & split':'Not configured',
     published:product.masterData.published,variants,summary:inventorySummary(inventory,complete&&allVariantsObserved)};
 }
 export function sourceStore(order:Pick<Order,'store'|'custom'>):string{

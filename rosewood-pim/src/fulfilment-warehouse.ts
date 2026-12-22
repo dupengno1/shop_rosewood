@@ -11,6 +11,9 @@ export const warehouseNames:Record<string,string>={
   'rw-warehouse-eu':'EMEA Warehouse','warehouse-eu':'EMEA Warehouse',
   'rw-warehouse-us':'Americas Warehouse','warehouse-us':'Americas Warehouse',
   'rw-warehouse-hk':'Hong Kong Warehouse','warehouse-hk':'Hong Kong Warehouse',
+  'rw-hotel-hk':'Hong Kong Hotel Storeroom','hotel-hk':'Hong Kong Hotel Storeroom',
+  'rw-hotel-munich':'Munich Hotel Storeroom','hotel-munich':'Munich Hotel Storeroom',
+  'rw-hotel-london':'London Hotel Storeroom','hotel-london':'London Hotel Storeroom',
 };
 export const warehouseName=(channel?:Channel):string=>{
   if(!channel)return 'Unassigned warehouse';

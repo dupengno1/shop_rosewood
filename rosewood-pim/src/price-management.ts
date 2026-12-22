@@ -47,3 +47,114 @@ export function planPriceChange(product:Product,variantId:number,priceId:string,
  return {productId:product.id,version:product.version,row,newAmount:priceAmount({...row.price,value:{...row.price.value,centAmount:Number(minor)}}),
   payload:{version:product.version,actions:[{action:'changePrice',priceId,price,staged:true}]}};
 }
+
+export const B2B_PROPERTY_PRICE_TABLES = [
+ {storeKey:'rosewood-hk',customerGroupKey:'b2b-property-hk',label:'Rosewood Hong Kong (b2b-property-hk)',defaultCountry:'HK'},
+ {storeKey:'rosewood-munich',customerGroupKey:'b2b-property-munich',label:'Rosewood Munich (b2b-property-munich)',defaultCountry:'DE'},
+] as const;
+
+const CURRENCY_DIGITS:Record<string,number>={JPY:0,KRW:0,VND:0,BHD:3,JOD:3,KWD:3,OMR:3,TND:3};
+
+export type B2bPriceUpsertInput={
+ variantId:number;
+ priceId?:string;
+ channelId:string;
+ customerGroupId:string;
+ customerGroupLabel?:string;
+ currencyCode:string;
+ country?:string;
+ amount:string;
+ validFrom:string;
+ validUntil:string;
+};
+
+function normalizeIsoInstant(raw:string,label:string):{iso:string;ms:number}{
+ const trimmed=typeof raw==='string'?raw.trim():'';
+ if(!trimmed)throw Error(`${label} is required for B2B property replenishment prices.`);
+ const candidate=/^\d{4}-\d{2}-\d{2}$/.test(trimmed)
+  ? (label.includes('Until')?`${trimmed}T23:59:59.000Z`:`${trimmed}T00:00:00.000Z`)
+  : /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(trimmed)?`${trimmed}:00.000Z`:trimmed;
+ const ms=Date.parse(candidate);
+ if(Number.isNaN(ms))throw Error(`Enter a valid ISO date or timestamp for ${label}.`);
+ return {iso:new Date(ms).toISOString(),ms};
+}
+
+export function planB2bPriceUpsert(product:Product,input:B2bPriceUpsertInput){
+ if(product.priceMode&&product.priceMode!=='Embedded')throw Error('Use native Standalone Prices for this product.');
+ if(!Number.isSafeInteger(product.version)||product.version<1)throw Error('Refresh this product before changing B2B prices.');
+ const variants=[product.masterData.staged.masterVariant,...product.masterData.staged.variants];
+ const variant=variants.find(v=>v.id===input.variantId);
+ if(!variant)throw Error('Selected SKU variant was not found in staged product data.');
+ if(!input.channelId?.trim())throw Error('B2B distribution channel (rw-dist-b2b) is required.');
+ if(!input.customerGroupId?.trim())throw Error('Select a target hotel B2B Customer Group.');
+ const currencyCode=String(input.currencyCode||'').trim().toUpperCase();
+ if(!/^[A-Z]{3}$/.test(currencyCode))throw Error('Enter a valid 3-letter ISO currency code.');
+ const country=input.country?.trim()?input.country.trim().toUpperCase():undefined;
+ if(country!==undefined&&!/^[A-Z]{2}$/.test(country))throw Error('Enter a valid 2-letter ISO country code or leave blank.');
+ const existingPrice=input.priceId?(variant.prices||[]).find(p=>p.id===input.priceId):undefined;
+ if(input.priceId&&!existingPrice)throw Error('The selected B2B price row changed. Refresh and review again.');
+ if(existingPrice){
+  const issue=priceEditIssue(existingPrice);
+  if(issue)throw Error(issue);
+ }
+ const digits=existingPrice?.value?.fractionDigits??CURRENCY_DIGITS[currencyCode]??2;
+ const pattern=digits?new RegExp(`^(0|[1-9][0-9]*)(?:\\.[0-9]{1,${digits}})?$`):/^(0|[1-9][0-9]*)$/;
+ if(typeof input.amount!=='string'||input.amount.length>30||!pattern.test(input.amount.trim())){
+  throw Error(`Enter a non-negative amount with at most ${digits} decimal places.`);
+ }
+ const [whole,fraction='']=input.amount.trim().split('.');
+ const minor=BigInt(whole)*10n**BigInt(digits)+BigInt(fraction.padEnd(digits,'0')||'0');
+ if(minor>BigInt(Number.MAX_SAFE_INTEGER))throw Error('This price is too large.');
+ const start=normalizeIsoInstant(input.validFrom,'Valid From');
+ const end=normalizeIsoInstant(input.validUntil,'Valid Until');
+ if(start.ms>=end.ms)throw Error('Valid From must precede Valid Until.');
+
+ for(const other of variant.prices||[]){
+  if(existingPrice&&other.id===existingPrice.id)continue;
+  if(other.channel?.id!==input.channelId||other.customerGroup?.id!==input.customerGroupId)continue;
+  if(other.value?.currencyCode!==currencyCode||(other.country||undefined)!==country)continue;
+  const otherStart=other.validFrom?Date.parse(other.validFrom):-Infinity;
+  const otherEnd=other.validUntil?Date.parse(other.validUntil):Infinity;
+  if(!(end.ms<otherStart||start.ms>otherEnd)){
+   throw Error(`Effective dates overlap an existing B2B price window (${other.validFrom||'open'} → ${other.validUntil||'open'}) for this property.`);
+  }
+ }
+
+ if(existingPrice&&existingPrice.value?.centAmount===Number(minor)&&
+    existingPrice.value?.currencyCode===currencyCode&&(existingPrice.country||undefined)===country&&
+    existingPrice.channel?.id===input.channelId&&existingPrice.customerGroup?.id===input.customerGroupId&&
+    existingPrice.validFrom===start.iso&&existingPrice.validUntil===end.iso){
+  throw Error('Enter a different B2B amount or effective date window.');
+ }
+
+ const pricePayload={
+  ...(existingPrice?.key!==undefined&&{key:existingPrice.key}),
+  value:{type:'centPrecision',currencyCode,centAmount:Number(minor)},
+  ...(country!==undefined&&{country}),
+  channel:{typeId:'channel',id:input.channelId},
+  customerGroup:{typeId:'customer-group',id:input.customerGroupId},
+  validFrom:start.iso,
+  validUntil:end.iso,
+ };
+ const formatted=priceAmount({value:{type:'centPrecision',currencyCode,fractionDigits:digits,centAmount:Number(minor)}});
+ const action=existingPrice
+  ? {action:'changePrice' as const,priceId:existingPrice.id!,price:pricePayload,staged:true}
+  : {action:'addPrice' as const,variantId:variant.id,price:pricePayload,staged:true};
+ return {
+  productId:product.id,
+  version:product.version,
+  variantId:variant.id,
+  sku:variant.sku||`Variant ${variant.id}`,
+  operation:existingPrice?'update':'add',
+  priceId:existingPrice?.id,
+  currencyCode,
+  country:country||'All countries',
+  customerGroupId:input.customerGroupId,
+  customerGroupLabel:input.customerGroupLabel||input.customerGroupId,
+  validFrom:start.iso,
+  validUntil:end.iso,
+  newAmount:formatted,
+  centAmount:Number(minor),
+  payload:{version:product.version,actions:[action]},
+ };
+}

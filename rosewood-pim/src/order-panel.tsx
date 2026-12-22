@@ -16,7 +16,7 @@ import OrderOperations from './oms-workflows';
 import {OrderInformation} from './oms-presentation';
 import {lineFulfilmentWarehouse} from './fulfilment-warehouse';
 
-export default function OrderPanel({id,nativeUrl,canManage,roleOverride}:{id:string;nativeUrl:string;canManage:boolean;roleOverride?:'global'|'hk-property'|null}) {
+export default function OrderPanel({id,nativeUrl,canManage,roleOverride}:{id:string;nativeUrl:string;canManage:boolean;roleOverride?:'global'|'hk-property'|'munich-property'|null}) {
   const api=useCommerceApi();
   const [order,setOrder]=React.useState<Order>(),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false);
   const [error,setError]=useState(''),[message,setMessage]=useState('');

@@ -43,6 +43,212 @@ export type ProductDifference = { field: string; current: string; staged: string
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+export const ELIGIBLE_FULFILMENT_METHODS = ['HomeDelivery', 'ClickAndCollect', 'DigitalDelivery'] as const;
+export type FulfilmentMethodKey = typeof ELIGIBLE_FULFILMENT_METHODS[number];
+
+export const PROPERTY_SKU_PREFIXES: Record<string, string[]> = {
+  'rosewood-hk': ['PROP-HK-', 'rw-hk-'],
+  'rosewood-munich': ['PROP-MUC-'],
+  'rosewood-london': ['PROP-LON-'],
+};
+
+export type VariantGovernanceMeta = {
+  id?: number;
+  sku: string;
+  eligibleFulfilmentMethods: FulfilmentMethodKey[];
+  productQuota: number | null;
+  giftCardFormat: 'digital' | 'physical' | null;
+};
+
+export type ProductGovernanceMeta = {
+  productOrigin: 'global' | 'property' | null;
+  ownerStoreKey: string | null;
+  isPerishable: boolean;
+  isGiftCard: boolean;
+  variants: VariantGovernanceMeta[];
+};
+
+function unwrapEnumKey(raw: unknown): string | null {
+  if (typeof raw === 'string' && raw.trim()) return raw.trim();
+  if (raw && typeof raw === 'object' && !Array.isArray(raw) && typeof (raw as {key?: unknown}).key === 'string') {
+    const k = ((raw as {key: string}).key).trim();
+    return k || null;
+  }
+  return null;
+}
+
+export function extractProductGovernanceMeta(product: ProductResource): ProductGovernanceMeta {
+  const data = product.masterData?.staged || product.masterData?.current;
+  const allVariants = variants(data);
+  let explicitOrigin: 'global' | 'property' | null = null;
+  let explicitOwner: string | null = null;
+  const parsedVariants: VariantGovernanceMeta[] = allVariants.map(v => {
+    const attrs = Array.isArray(v.attributes) ? (v.attributes as Array<{name?: string; value?: unknown}>) : [];
+    const find = (name: string) => attrs.find(a => a?.name === name)?.value;
+    const rawOrigin = unwrapEnumKey(find('productOrigin'));
+    if (!explicitOrigin && (rawOrigin === 'global' || rawOrigin === 'property')) explicitOrigin = rawOrigin;
+    const rawOwner = find('ownerStoreKey');
+    if (!explicitOwner && typeof rawOwner === 'string' && rawOwner.trim()) explicitOwner = rawOwner.trim();
+    const rawMethods = find('eligibleFulfilmentMethods');
+    const eligibleFulfilmentMethods: FulfilmentMethodKey[] = Array.isArray(rawMethods)
+      ? rawMethods
+          .map(unwrapEnumKey)
+          .filter((m): m is FulfilmentMethodKey => m === 'HomeDelivery' || m === 'ClickAndCollect' || m === 'DigitalDelivery')
+      : [];
+    const rawQuota = find('productQuota');
+    const productQuota = typeof rawQuota === 'number' && Number.isSafeInteger(rawQuota) && rawQuota >= 0 ? rawQuota : null;
+    const rawGiftFormat = unwrapEnumKey(find('giftCardFormat'));
+    const giftCardFormat = rawGiftFormat === 'digital' || rawGiftFormat === 'physical' ? rawGiftFormat : null;
+    return {
+      id: v.id,
+      sku: String(v.sku || '').trim(),
+      eligibleFulfilmentMethods,
+      productQuota,
+      giftCardFormat,
+    };
+  });
+
+  let inferredOrigin: 'global' | 'property' | null = explicitOrigin;
+  let inferredOwner: string | null = explicitOwner;
+  if (!inferredOrigin) {
+    const firstSku = parsedVariants[0]?.sku || '';
+    for (const [storeKey, prefixes] of Object.entries(PROPERTY_SKU_PREFIXES)) {
+      if (prefixes.some(p => firstSku.startsWith(p))) {
+        inferredOrigin = 'property';
+        inferredOwner ??= storeKey;
+        break;
+      }
+    }
+    if (!inferredOrigin && firstSku.startsWith('RW-GLB-')) inferredOrigin = 'global';
+  }
+  const typeKey = (product as {productType?: {obj?: {key?: string}}}).productType?.obj?.key;
+  const isPerishable = typeKey === 'rw-perishable' || parsedVariants.some(v => v.productQuota !== null);
+  const isGiftCard = typeKey === 'rw-gift-card' || parsedVariants.some(v => v.giftCardFormat !== null);
+  return {
+    productOrigin: inferredOrigin,
+    ownerStoreKey: inferredOwner,
+    isPerishable,
+    isGiftCard,
+    variants: parsedVariants,
+  };
+}
+
+export function resolveOperatorStoreKey(policy?: {isGlobalAdmin?: boolean; activeRoleView?: string; editableChannelKeys?: string[]}): string | null {
+  if (!policy || policy.isGlobalAdmin !== false) return null;
+  if (policy.activeRoleView === 'hk-property') return 'rosewood-hk';
+  if (policy.activeRoleView === 'munich-property') return 'rosewood-munich';
+  const channels = policy.editableChannelKeys || [];
+  if (channels.includes('rw-hotel-hk') || channels.includes('rw-warehouse-hk')) return 'rosewood-hk';
+  if (channels.includes('rw-hotel-munich')) return 'rosewood-munich';
+  if (channels.includes('rw-hotel-london')) return 'rosewood-london';
+  return null;
+}
+
+export type ProductEditCapabilities = {
+  isPropertyAdminView: boolean;
+  operatorStoreKey: string | null;
+  curatedSelectionKey: string | null;
+  localSelectionKey: string | null;
+  canEditMasterAndFulfilment: boolean;
+  canEditPrices: boolean;
+  canEditB2bPrices: boolean;
+  canPublish: boolean;
+  canEditPerishableQuota: boolean;
+  canToggleCuratedAssortment: boolean;
+  governanceBanner: string | null;
+};
+
+export function resolveProductEditPermissions(
+  product: ProductResource,
+  policy: {isGlobalAdmin?: boolean; activeRoleView?: string; editableChannelKeys?: string[]; roleLabel?: string} | undefined,
+  grants: {canManage: boolean; canEditPrices: boolean; canPublish: boolean},
+): ProductEditCapabilities {
+  const meta = extractProductGovernanceMeta(product);
+  const isPropertyAdminView = policy?.isGlobalAdmin === false;
+  const operatorStoreKey = resolveOperatorStoreKey(policy);
+  const curatedSelectionKey = operatorStoreKey ? `${operatorStoreKey}-curated` : null;
+  const localSelectionKey = operatorStoreKey ? `${operatorStoreKey}-local` : null;
+
+  if (isPropertyAdminView) {
+    const ownsLocalProduct = meta.productOrigin === 'property' && Boolean(operatorStoreKey && meta.ownerStoreKey === operatorStoreKey);
+    const isOtherHotelProduct = meta.productOrigin === 'property' && !ownsLocalProduct;
+    if (ownsLocalProduct) {
+      return {
+        isPropertyAdminView: true,
+        operatorStoreKey,
+        curatedSelectionKey,
+        localSelectionKey,
+        canEditMasterAndFulfilment: grants.canManage,
+        canEditPrices: grants.canEditPrices || grants.canManage,
+        canEditB2bPrices: false,
+        canPublish: grants.canPublish || grants.canManage,
+        canEditPerishableQuota: meta.isPerishable && grants.canManage,
+        canToggleCuratedAssortment: false,
+        governanceBanner: `${policy?.roleLabel || 'Property Admin'} 本地专属商品治理模式：您可自主维护本酒店专属商品的详情、SKU 可用履约方式、本地价格${meta.isPerishable ? '、每日商品配额（Product Quota）' : '与自有库存'}及发布状态。`,
+      };
+    }
+    if (isOtherHotelProduct) {
+      return {
+        isPropertyAdminView: true,
+        operatorStoreKey,
+        curatedSelectionKey,
+        localSelectionKey,
+        canEditMasterAndFulfilment: false,
+        canEditPrices: false,
+        canEditB2bPrices: false,
+        canPublish: false,
+        canEditPerishableQuota: false,
+        canToggleCuratedAssortment: false,
+        governanceBanner: `${policy?.roleLabel || 'Property Admin'} 跨店隔离保护：此商品归属其他酒店（${meta.ownerStoreKey || 'other property'}），当前角色无权修改或上架。`,
+      };
+    }
+    return {
+      isPropertyAdminView: true,
+      operatorStoreKey,
+      curatedSelectionKey,
+      localSelectionKey,
+      canEditMasterAndFulfilment: false,
+      canEditPrices: false,
+      canEditB2bPrices: false,
+      canPublish: false,
+      canEditPerishableQuota: false,
+      canToggleCuratedAssortment: grants.canManage && Boolean(product.masterData?.published),
+      governanceBanner: `${policy?.roleLabel || 'Property Admin'} 只读治理模式（仅拥有只读查看权限）：全球商品详情、履约方式、商务价格、促销与发布均为只读状态，酒店分站无法覆盖或篡改全球主数据；可下方手动勾选是否纳入本站精选目录。`,
+    };
+  }
+
+  // Global Admin or default Project Admin view
+  if (meta.productOrigin === 'property') {
+    return {
+      isPropertyAdminView: false,
+      operatorStoreKey: null,
+      curatedSelectionKey: null,
+      localSelectionKey: null,
+      canEditMasterAndFulfilment: false,
+      canEditPrices: false,
+      canEditB2bPrices: false,
+      canPublish: false,
+      canEditPerishableQuota: false,
+      canToggleCuratedAssortment: false,
+      governanceBanner: `Global Admin 只读边界：此酒店专属商品归属 ${meta.ownerStoreKey || 'property-exclusive'}，仅归属酒店管理员可维护主档、价格、配额与本地库存。`,
+    };
+  }
+
+  return {
+    isPropertyAdminView: false,
+    operatorStoreKey: null,
+    curatedSelectionKey: null,
+    localSelectionKey: null,
+    canEditMasterAndFulfilment: grants.canManage,
+    canEditPrices: grants.canEditPrices,
+    canEditB2bPrices: grants.canEditPrices || grants.canManage,
+    canPublish: grants.canPublish,
+    canEditPerishableQuota: false,
+    canToggleCuratedAssortment: false,
+    governanceBanner: null,
+  };
+}
+
 export function parseHostUrl(hostUrl: string, expectedProjectKey: string): HostEntity {
   try {
     const url = new URL(hostUrl);
@@ -121,6 +327,21 @@ export function productQuality(product: ProductResource): {
   }
   for (const [sku, count] of skuCounts) {
     if (count > 1) add('duplicate-sku', 'error', `SKU ${sku} occurs ${count} times in this staged product.`);
+  }
+  const governance = extractProductGovernanceMeta(product);
+  if (governance.productOrigin === 'global') {
+    for (const v of governance.variants) {
+      if (v.sku.startsWith('PROP-')) {
+        add('invalid-global-sku-prefix', 'error', `Global SKU ${v.sku} cannot use a property-local PROP-* prefix.`);
+      }
+    }
+  } else if (governance.productOrigin === 'property' && governance.ownerStoreKey) {
+    const allowedPrefixes = PROPERTY_SKU_PREFIXES[governance.ownerStoreKey] || ['PROP-'];
+    for (const v of governance.variants) {
+      if (v.sku && !allowedPrefixes.some(prefix => v.sku.startsWith(prefix))) {
+        add('invalid-property-sku-prefix', 'error', `Property SKU ${v.sku} must use ${allowedPrefixes.join(' or ')} for ${governance.ownerStoreKey}.`);
+      }
+    }
   }
   if (product.priceMode === 'Standalone') {
     add('standalone-price-review', 'warning', 'This product uses Standalone Prices. Review their active status and scope in the native price editor; embedded prices do not establish sale readiness.');

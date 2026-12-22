@@ -418,4 +418,42 @@ test('Decoupled 002/003/004/005: HK Property Admin has read-only access to globa
   assert.equal(resolveInventoryRowWritePolicy({sku:'RW-GLB-CANDLE-001',supplyChannel:{obj:{key:'rw-warehouse-asia'}}},{lockRegionalToWms:true}).canManualAdjust,false);
   assert.equal(resolveInventoryRowWritePolicy({sku:'PROP-HK-NEGRONI-001',supplyChannel:{obj:{key:'rw-warehouse-asia'}}}).canManualAdjust,false);
   assert.equal(resolveInventoryRowWritePolicy({sku:'PROP-HK-NEGRONI-001',supplyChannel:{obj:{key:'rw-hotel-hk'}}},{editableChannelKeys:['rw-hotel-hk']}).canManualAdjust,true);
+
+  // 007 & 008: Creating property-local Perishables enforces productQuota and prohibits physical InventoryEntry; Digital Gift Card enforces DigitalDelivery only
+  await assert.rejects(
+    service(hkSession,'POST','/v1/stores/rosewood-hk/local-products',{
+      ...baseLocalDraft,
+      key:'rw-hk-tart-bad',
+      sku:'PROP-HK-TART-001',
+      productTypeKey:'rw-perishable',
+      productQuota:20,
+      initialStockQuantity:10,
+      supplyChannelId:'ch-hotel-hk',
+    }),
+    /Product Quota instead of physical InventoryEntry/
+  );
+  const perishableCreated=await service(hkSession,'POST','/v1/stores/rosewood-hk/local-products',{
+    ...baseLocalDraft,
+    key:'rw-hk-butterfly-tart',
+    sku:'PROP-HK-TART-007',
+    productTypeKey:'rw-perishable',
+    productQuota:24,
+    eligibleFulfilmentMethods:['ClickAndCollect'],
+  });
+  assert.equal(perishableCreated.productTypeKey,'rw-perishable');
+  assert.equal(perishableCreated.productQuota,24);
+  assert.equal(perishableCreated.inventoryId,undefined);
+  assert.equal(createdInventories.length,1,'Perishables must never create an InventoryEntry');
+
+  const digitalVoucher=await service(hkSession,'POST','/v1/stores/rosewood-hk/local-products',{
+    ...baseLocalDraft,
+    key:'rw-hk-asaya-voucher',
+    sku:'PROP-HK-SPA-008',
+    productTypeKey:'rw-gift-card',
+    giftCardFormat:'digital',
+    eligibleFulfilmentMethods:['DigitalDelivery'],
+  });
+  assert.equal(digitalVoucher.productTypeKey,'rw-gift-card');
+  assert.equal(digitalVoucher.giftCardFormat,'digital');
+  assert.equal(createdInventories.length,1,'Digital gift card/voucher must never create an InventoryEntry');
 });

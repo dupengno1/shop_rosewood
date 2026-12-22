@@ -31,9 +31,11 @@ function load(file:string,source?:string,api:unknown=()=>{throw new Error('Rende
  assert.match(output,/@emotion\/react/,'The regression must exercise the official classic JSX/Emotion transform.');
  assert.doesNotMatch(output,/react\/jsx-runtime/);
  const module={exports:{} as Record<string,React.ComponentType<any>>};
+ const childPanels=new Set(['./inventory-panel','./price-panel','./product-operations']);
  const requireDependency=(name:string)=>name==='./api'
-  ? {useCommerceApi:()=>api}
+  ? {useCommerceApi:()=>api,localized:(value?:Record<string,string>,locale='en')=>value?.[locale]||value?.en||value?.['zh-CN']||value?.['zh-TW']||Object.values(value||{})[0]||''}
   :name==='./hotel-management-api'?{useHotelManagementApi:()=>api}
+  :childPanels.has(name)?load(`${name.slice(2)}.tsx`,undefined,api,context)
   :name==='@commercetools-frontend/application-shell-connectors'?{useApplicationContext:(select:(value:unknown)=>unknown)=>select(context),useCustomViewContext:(select:(value:unknown)=>unknown)=>select(context)}:requireFromSource(name);
  // No global React is supplied: a missing component import must fail.
  const run=new Script(`(function(require,module,exports){${output}\n})`,{filename:file}).runInNewContext({console,process,setInterval,clearInterval,crypto:globalThis.crypto,window:globalThis.window});
@@ -248,10 +250,13 @@ test('production HK HotelManagement and InventoryPanel enforce Step 6 3-warehous
  assert.match(staticHotelHtml,/Rosewood Hong Kong · Property Catalog/);
  assert.match(staticHotelHtml,/commercetools OOTB-First Mode/);
 
+ const asiaEntryUuid='11111111-1111-1111-1111-111111111111';
+ const euEntryUuid='22222222-2222-2222-2222-222222222222';
+ const usEntryUuid='33333333-3333-3333-3333-333333333333';
  const rowsById:Record<string,any>={
-  'inv-asia':{id:'inv-asia',version:1,sku:'RW-GLB-CANDLE-001',quantityOnStock:8,availableQuantity:8,supplyChannel:{id:'ch-asia',obj:{key:'rw-warehouse-asia'}}},
-  'inv-eu':{id:'inv-eu',version:1,sku:'RW-GLB-CANDLE-001',quantityOnStock:14,availableQuantity:14,supplyChannel:{id:'ch-eu',obj:{key:'rw-warehouse-eu'}}},
-  'inv-us':{id:'inv-us',version:1,sku:'RW-GLB-CANDLE-001',quantityOnStock:20,availableQuantity:20,supplyChannel:{id:'ch-us',obj:{key:'rw-warehouse-us'}}},
+  [asiaEntryUuid]:{id:asiaEntryUuid,version:1,sku:'RW-GLB-CANDLE-001',quantityOnStock:8,availableQuantity:8,supplyChannel:{id:'ch-asia',obj:{key:'rw-warehouse-asia'}}},
+  [euEntryUuid]:{id:euEntryUuid,version:1,sku:'RW-GLB-CANDLE-001',quantityOnStock:14,availableQuantity:14,supplyChannel:{id:'ch-eu',obj:{key:'rw-warehouse-eu'}}},
+  [usEntryUuid]:{id:usEntryUuid,version:1,sku:'RW-GLB-CANDLE-001',quantityOnStock:20,availableQuantity:20,supplyChannel:{id:'ch-us',obj:{key:'rw-warehouse-us'}}},
   'inv-hk':{id:'inv-hk',version:2,sku:'PROP-HK-COCKTAIL-006',quantityOnStock:18,availableQuantity:18,supplyChannel:{id:'ch-hk',obj:{key:'rw-hotel-hk'}}},
  };
  const api=async(path:string,payload?:any)=>{
@@ -261,7 +266,7 @@ test('production HK HotelManagement and InventoryPanel enforce Step 6 3-warehous
    return structuredClone(rowsById[id]);
   }
   if(path.startsWith('inventory?')){
-   return {results:path.includes('PROP-HK-COCKTAIL-006')?[structuredClone(rowsById['inv-hk'])]:[structuredClone(rowsById['inv-asia']),structuredClone(rowsById['inv-eu']),structuredClone(rowsById['inv-us'])]};
+   return {results:path.includes('PROP-HK-COCKTAIL-006')?[structuredClone(rowsById['inv-hk'])]:[structuredClone(rowsById[asiaEntryUuid]),structuredClone(rowsById[euEntryUuid]),structuredClone(rowsById[usEntryUuid])]};
   }
   if(path.startsWith('inventory/')){
    const id=path.split('/')[1].split('?')[0];
@@ -284,6 +289,29 @@ test('production HK HotelManagement and InventoryPanel enforce Step 6 3-warehous
   assert.match(text(),/rw-warehouse-us: 20 → 24 \(WMS: 24\)/);
   assert.match(text(),/✓ Matched/);
 
+  // Native single-entry Custom View screen (entryId mode): Reset baseline then 1-click refresh all 3 regional warehouses
+  const resetBtn=Array.from(dom.window.document.querySelectorAll('button')).find((b:any)=>b.textContent?.includes('重置三仓演示基线')) as HTMLButtonElement;
+  assert.ok(resetBtn&&!resetBtn.disabled);
+  await React.act(async()=>{resetBtn.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}));});
+  assert.equal(rowsById[asiaEntryUuid].quantityOnStock,8);
+  assert.equal(rowsById[euEntryUuid].quantityOnStock,14);
+  assert.equal(rowsById[usEntryUuid].quantityOnStock,20);
+
+  await React.act(async()=>{root.render(React.createElement(IntlProvider,{locale:'en',messages:{}},React.createElement(InventoryPanel,{key:'candle-entry',entryId:asiaEntryUuid,canManage:true,isGlobalAdmin:false,editableChannelKeys:['rw-hotel-london'],lockRegionalToWms:true,roleLabel:'Property Admin (rosewood-london)'})));});
+  const entryRefreshBtn=Array.from(dom.window.document.querySelectorAll('button')).find((b:any)=>b.textContent?.includes('Refresh Latest Inventory (WMS Sync)')) as HTMLButtonElement;
+  assert.ok(entryRefreshBtn&&!entryRefreshBtn.disabled);
+  await React.act(async()=>{entryRefreshBtn.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}));});
+  assert.match(text(),/rw-warehouse-asia: 8 → 12 \(WMS: 12\)/);
+  assert.match(text(),/rw-warehouse-eu: 14 → 16 \(WMS: 16\)/);
+  assert.match(text(),/rw-warehouse-us: 20 → 24 \(WMS: 24\)/);
+
+  // Step 5 side-by-side comparison table
+  const step5Btn=Array.from(dom.window.document.querySelectorAll('button')).find((b:any)=>b.textContent?.includes('并排对比三仓与HK本地库存 (Step 5)')) as HTMLButtonElement;
+  assert.ok(step5Btn&&!step5Btn.disabled);
+  await React.act(async()=>{step5Btn.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}));});
+  assert.match(text(),/Step 5 并排核对/);
+  assert.match(text(),/PROP-HK-COCKTAIL-006/);
+
   await React.act(async()=>{root.render(React.createElement(IntlProvider,{locale:'en',messages:{}},React.createElement(InventoryPanel,{key:'cocktail-switch',sku:'PROP-HK-COCKTAIL-006',canManage:true,isGlobalAdmin:false,editableChannelKeys:['rw-hotel-hk'],lockRegionalToWms:true,roleLabel:'HK Property Admin (rosewood-hk)'})));});
   assert.match(text(),/当前库存治理视角：HK Property Admin \(rosewood-hk\)/);
   const adjustBtn=Array.from(dom.window.document.querySelectorAll('button')).find((b:any)=>b.textContent==='更正') as HTMLButtonElement|undefined;
@@ -296,5 +324,90 @@ test('production HK HotelManagement and InventoryPanel enforce Step 6 3-warehous
   assert.equal(dom.window.document.querySelector('input[name="quantity"]'),null,'Open edit form must close immediately when switching to Global Admin');
   assert.match(text(),/只读（酒店自有库存，Global Admin 仅可查看）/);
   assert.equal(Array.from(dom.window.document.querySelectorAll('button')).some((b:any)=>b.textContent==='更正'),false);
+ }finally{await React.act(async()=>{root.unmount();});dom.window.close();for(const [name,descriptor]of previous)if(descriptor)Object.defineProperty(globals,name,descriptor);else delete globals[name];}
+});
+
+test('production ProductPanel enforces 003/004/005/006/007/008 origin-aware RBAC, curated opt-in without product write, B2B price panel visibility, and perishable quota governance',async()=>{
+ const configRequire=createRequire(requireFromSource.resolve('@commercetools-frontend/application-config')),{JSDOM}=configRequire('jsdom');
+ const dom=new JSDOM('<div id="root"></div>',{url:'https://qa.example.invalid'}),globals=globalThis as any,previous=new Map<string,PropertyDescriptor|undefined>();
+ for(const [name,value] of Object.entries({window:dom.window,document:dom.window.document,navigator:dom.window.navigator,HTMLElement:dom.window.HTMLElement,Element:dom.window.Element,getComputedStyle:dom.window.getComputedStyle,IS_REACT_ACT_ENVIRONMENT:true})){
+  previous.set(name,Object.getOwnPropertyDescriptor(globals,name));Object.defineProperty(globals,name,{value,writable:true,configurable:true});
+ }
+ const globalData={
+  name:{en:'Rosewood Signature Candle'},description:{en:'Global scented candle'},slug:{en:'rosewood-signature-candle'},
+  masterVariant:{
+   id:1,sku:'RW-GLB-CANDLE-001',images:[{url:'https://example.test/candle.jpg'}],
+   prices:[{id:'p-glb',value:{type:'centPrecision',currencyCode:'HKD',fractionDigits:2,centAmount:78000},country:'HK',channel:{id:'ch-dist-glb'}}],
+   attributes:[{name:'productOrigin',value:{key:'global'}},{name:'eligibleFulfilmentMethods',value:[{key:'HomeDelivery'},{key:'ClickAndCollect'}]}],
+  },
+  variants:[],
+ };
+ const globalProduct:Product={id:'prod-glb',key:'rw-global-candle',version:3,priceMode:'Embedded',productType:{id:'pt-gen',obj:{key:'rw-general-merchandise'}},masterData:{current:structuredClone(globalData),staged:structuredClone(globalData),published:true,hasStagedChanges:false}};
+ const hkPerishableData={
+  name:{en:'Butterfly Patisserie Tart'},description:{en:'Fresh HK daily tart'},slug:{en:'butterfly-patisserie-tart'},
+  masterVariant:{
+   id:1,sku:'PROP-HK-TART-007',images:[{url:'https://example.test/tart.jpg'}],
+   prices:[{id:'p-hk',value:{type:'centPrecision',currencyCode:'HKD',fractionDigits:2,centAmount:38000},country:'HK',channel:{id:'ch-dist-hk'}}],
+   attributes:[{name:'productOrigin',value:'property'},{name:'ownerStoreKey',value:'rosewood-hk'},{name:'productQuota',value:20},{name:'eligibleFulfilmentMethods',value:['ClickAndCollect']}],
+  },
+  variants:[],
+ };
+ const hkPerishable:Product={id:'prod-hk-tart',key:'rw-hk-tart',version:2,priceMode:'Embedded',productType:{id:'pt-perish',obj:{key:'rw-perishable'}},masterData:{current:structuredClone(hkPerishableData),staged:structuredClone(hkPerishableData),published:true,hasStagedChanges:false}};
+ const selectionWrites:any[]=[];let productWrites=0;
+ const api=async(path:string,payload?:any)=>{
+  if(payload){
+   if(path==='product-selections/key=rosewood-hk-curated'){selectionWrites.push(JSON.parse(JSON.stringify(payload)));return {id:'sel-hk-curated',version:5,key:'rosewood-hk-curated'};}
+   productWrites++;throw Error('Unexpected product write '+path);
+  }
+  if(path==='products/prod-glb')return structuredClone(globalProduct);
+  if(path==='products/prod-hk-tart')return structuredClone(hkPerishable);
+  if(path==='product-selections/key=rosewood-hk-curated')return {id:'sel-hk-curated',version:4,key:'rosewood-hk-curated'};
+  if(path.startsWith('products/prod-glb/product-selections')||path.startsWith('products/prod-hk-tart/product-selections'))return {results:[]};
+  if(path.startsWith('inventory?'))return {results:[]};
+  if(path.startsWith('product-discounts?'))return {results:[{id:'disc-candle',key:'rw-candle-launch-promo',name:{en:'Signature Candle Launch Promotion'},predicate:'sku = "RW-GLB-CANDLE-001" and customerGroup.id is not defined',isActive:true,value:{type:'absolute',money:[{currencyCode:'USD',centAmount:1000},{currencyCode:'HKD',centAmount:8000}]}}]};
+  if(path.startsWith('custom-objects/rw-perishable-quota-ledger/'))throw {statusCode:404};
+  throw Error('Unexpected ProductPanel request '+path);
+ };
+ const ProductPanel=load('product-panel.tsx',undefined,api).default,{createRoot}=requireFromSource('react-dom/client'),root=createRoot(dom.window.document.getElementById('root'));
+ const text=()=>dom.window.document.body.textContent||'';
+ const button=(label:string)=>Array.from(dom.window.document.querySelectorAll('button')).find((b:any)=>b.textContent?.includes(label)) as HTMLButtonElement|undefined;
+ const hkPolicy={isGlobalAdmin:false,activeStoreKey:'rosewood-hk',activeRoleView:'hk-property' as const,editableChannelKeys:['rw-hotel-hk'],lockRegionalToWms:true,roleLabel:'HK Property Admin (rosewood-hk)'};
+ const glbPolicy={isGlobalAdmin:true,activeStoreKey:null,activeRoleView:'global' as const,lockRegionalToWms:true,roleLabel:'Global Admin'};
+ try{
+  // 1. HK Property Admin on Global Product: strictly read-only content/price/publish, no B2B editor, CAN toggle rosewood-hk-curated
+  await React.act(async()=>{root.render(React.createElement(IntlProvider,{locale:'en',messages:{}},React.createElement(ProductPanel,{key:'hk-on-glb',id:'prod-glb',nativeUrl:'https://mc.example.invalid/proj/products/prod-glb',canManage:true,canEditPrices:true,canPublish:true,mode:'all',inventoryPolicy:hkPolicy})));});
+  assert.match(text(),/仅拥有只读查看权限/);
+  assert.equal(button('Edit Staged Details & SKU Fulfilment Methods'),undefined);
+  assert.equal(button('Manage B2B Property Prices'),undefined);
+  assert.equal(button('Edit amount')?.disabled,true);
+  assert.equal(button('Review Publication')?.disabled,true);
+  const curateBtn=button('加入本站精选目录 (rosewood-hk-curated)');
+  assert.ok(curateBtn&&!curateBtn.disabled);
+  await React.act(async()=>{curateBtn!.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}));});
+  assert.equal(productWrites,0,'Curated selection opt-in must never mutate Product master data');
+  assert.equal(selectionWrites.length,1);
+  assert.deepEqual(selectionWrites[0].actions[0],{action:'addProduct',product:{typeId:'product',id:'prod-glb'},variantSelection:{type:'includeOnly',skus:['RW-GLB-CANDLE-001']}});
+  const promoBtn=button('查看关联商品促销活动 (Active Promotions)');
+  assert.ok(promoBtn&&!promoBtn.disabled);
+  await React.act(async()=>{promoBtn!.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}));});
+  assert.match(text(),/Signature Candle Launch Promotion \(rw-candle-launch-promo\)/);
+  assert.match(text(),/只读（全球统一促销，分站不可修改）/);
+
+  // 2. Global Admin on Global Product: full master/fulfilment edit, B2B property price button, B2C price edit
+  await React.act(async()=>{root.render(React.createElement(IntlProvider,{locale:'en',messages:{}},React.createElement(ProductPanel,{key:'glb-on-glb',id:'prod-glb',nativeUrl:'https://mc.example.invalid/proj/products/prod-glb',canManage:true,canEditPrices:true,canPublish:true,mode:'all',inventoryPolicy:glbPolicy})));});
+  assert.ok(button('Edit Staged Details & SKU Fulfilment Methods'));
+  assert.ok(button('Manage B2B Property Prices'));
+  assert.equal(button('Edit amount')?.disabled,false);
+
+  // 3. HK Property Admin vs Global Admin on HK Local Perishable (Req 005 & 007)
+  await React.act(async()=>{root.render(React.createElement(IntlProvider,{locale:'en',messages:{}},React.createElement(ProductPanel,{key:'hk-on-tart',id:'prod-hk-tart',nativeUrl:'https://mc.example.invalid/proj/products/prod-hk-tart',canManage:true,canEditPrices:true,canPublish:true,mode:'all',inventoryPolicy:hkPolicy})));});
+  assert.ok(button('Edit Staged Details & SKU Fulfilment Methods'));
+  assert.match(text(),/Perishables 商品配额治理（Product Quota）/);
+  assert.ok(button('更新每日配额'));
+
+  await React.act(async()=>{root.render(React.createElement(IntlProvider,{locale:'en',messages:{}},React.createElement(ProductPanel,{key:'glb-on-tart',id:'prod-hk-tart',nativeUrl:'https://mc.example.invalid/proj/products/prod-hk-tart',canManage:true,canEditPrices:true,canPublish:true,mode:'all',inventoryPolicy:glbPolicy})));});
+  assert.match(text(),/酒店专属商品归属 rosewood-hk/);
+  assert.equal(button('Edit Staged Details & SKU Fulfilment Methods'),undefined);
+  assert.equal(button('更新每日配额'),undefined);
  }finally{await React.act(async()=>{root.unmount();});dom.window.close();for(const [name,descriptor]of previous)if(descriptor)Object.defineProperty(globals,name,descriptor);else delete globals[name];}
 });

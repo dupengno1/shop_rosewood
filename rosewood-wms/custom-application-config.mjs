@@ -18,7 +18,8 @@ export default {
       "view_product_selections"
     ],
     "manage": [
-      "manage_products"
+      "manage_products",
+      "manage_product_selections"
     ]
   },
   "additionalOAuthScopes": [

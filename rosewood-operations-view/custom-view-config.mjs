@@ -26,7 +26,8 @@ export default {
     ],
     "manage": [
       "manage_products",
-      "manage_orders"
+      "manage_orders",
+      "manage_product_selections"
     ]
   },
   "additionalOAuthScopes": [

@@ -213,9 +213,9 @@ function ApplicationWorkspace({module, project, canManage,canEditPrices,canPubli
     next.set(module === 'wms' ? 'sku' : 'record', value);
     history.push(hashLocation(location.pathname, next));
   }
-  if(module==='sales')return <SalesDashboardPanel allowedStores={inventoryPolicy.activeRoleView==='hk-property'?['rosewood-hk']:undefined}/>;
-  if(module==='wms'&&wmsView==='products')return <Spacings.Stack scale="l">{wmsTabs}<ProductOperationsWorkbench project={project}/></Spacings.Stack>;
-  if(module==='wms'&&(wmsView==='transfer'||wmsView==='count'))return <Spacings.Stack scale="l">{wmsTabs}<WmsWorkflows key={wmsView} canManage={canManage} mode={wmsView}/></Spacings.Stack>;
+  if(module==='sales')return <SalesDashboardPanel allowedStores={inventoryPolicy.activeRoleView==='hk-property'?['rosewood-hk']:inventoryPolicy.activeRoleView==='munich-property'?['rosewood-munich']:undefined}/>;
+  if(module==='wms'&&wmsView==='products')return <Spacings.Stack scale="l">{wmsTabs}<ProductOperationsWorkbench project={project} canManage={canManage} inventoryPolicy={inventoryPolicy}/></Spacings.Stack>;
+  if(module==='wms'&&(wmsView==='transfer'||wmsView==='count'))return <Spacings.Stack scale="l">{wmsTabs}<WmsWorkflows key={wmsView} canManage={canManage} mode={wmsView} inventoryPolicy={inventoryPolicy}/></Spacings.Stack>;
   if (!selected) return <Spacings.Stack scale="l">{wmsTabs}{module==='pim'&&<Spacings.Inline>
     <SecondaryButton label="Product List" isDisabled={query.get('view')!=='quality'} onClick={()=>{const next=listHashState(location,module);next.delete('view');history.push(hashLocation(location.pathname,next));}}/>
     <SecondaryButton label="Catalog Quality" isDisabled={query.get('view')==='quality'} onClick={()=>{const next=listHashState(location,module);next.set('view','quality');next.delete('page');history.push(hashLocation(location.pathname,next));}}/>

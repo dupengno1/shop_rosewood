@@ -15,6 +15,7 @@ import {Notice} from './shared';
 import {readInventoryRows} from './inventory-data';
 import {createOperation,readOperation,updateOperation,listOperations,type OperationDocument,type OperationCursor} from './operation-store';
 import {executeInventoryStep,resumeInventoryStep,inspectInventoryReceipt,type PendingInventoryStep} from './inventory-workflow';
+import {assertWmsWorkflowChannelPolicy,resolveInventoryRowWritePolicy,type InventoryOperatorPolicy} from './inventory-adjustment';
 import {WMS_CONTAINER,WMS_STATUS,WMS_MODE_STATUSES,newTransfer,newCount,reviewCount,dispatchTransfer,receiveTransfer,applyCount,cancelWmsDocument,closeUnchangedCount,validWmsValue,type WmsMode,type WmsValue,type WmsEffect} from './wms-domain';
 import {readWmsNavigation,writeWmsNavigation,wmsFilters,wmsDocumentKey,type WmsFilters} from './wms-navigation';
 
@@ -23,7 +24,7 @@ type Preview={kind:'inventory';document:Document;effect:WmsEffect;stepId:string}
 const hasPending=(document:Document)=>Boolean((document.value as WmsValue&{pending?:unknown}).pending);
 const location=(entry:Inventory)=>entry.supplyChannel?.obj?.key||entry.supplyChannel?.id||'无 Supply Channel';
 
-export default function WmsWorkflows({canManage,mode}:{canManage:boolean;mode:WmsMode}){
+export default function WmsWorkflows({canManage,mode,inventoryPolicy}:{canManage:boolean;mode:WmsMode;inventoryPolicy?:InventoryOperatorPolicy}){
   const api=useCommerceApi(),locationState=useLocation(),history=useHistory();
   const navigation=useMemo(()=>{
     try{return {value:readWmsNavigation(locationState.hash,mode),error:''};}
@@ -108,6 +109,13 @@ export default function WmsWorkflows({canManage,mode}:{canManage:boolean;mode:Wm
     if(!canManage||busy)return;
     try{
       if(!source)throw new Error('请选择库存记录。');
+      const sourcePolicy=resolveInventoryRowWritePolicy(source,inventoryPolicy);
+      if(!sourcePolicy.canManualAdjust)throw new Error(`源仓不可人工建单：${sourcePolicy.blockReason||'只读库位'}`);
+      if(mode==='transfer'){
+        if(!destination)throw new Error('请选择目的仓库存。');
+        const destPolicy=resolveInventoryRowWritePolicy(destination,inventoryPolicy);
+        if(!destPolicy.canManualAdjust)throw new Error(`目的仓不可人工调入：${destPolicy.blockReason||'只读库位'}`);
+      }
       const value=mode==='transfer'?(destination?newTransfer(source,destination,quantity,reason,reference):(()=>{throw new Error('请选择目的仓库存。');})()):newCount(source,quantity,reason,reference);
       setCreatePreview({key:crypto.randomUUID(),value});setError('');
     }catch(e){setError(errorMessage(e));setCreatePreview(undefined);}
@@ -139,6 +147,8 @@ export default function WmsWorkflows({canManage,mode}:{canManage:boolean;mode:Wm
       const id=kind==='receive'?document.value.destination?.id:document.value.source.id;
       if(!id)throw new Error('单据缺少库存记录。');
       const inventory=await api<Inventory>(`inventory/${encodeURIComponent(id)}?expand=supplyChannel`);
+      const stepPolicy=resolveInventoryRowWritePolicy(inventory,inventoryPolicy);
+      if(!stepPolicy.canManualAdjust)throw new Error(stepPolicy.blockReason||'当前角色对此库位无人工变更权限。');
       const guard=await inspectInventoryReceipt(api,inventory);if(guard.blocked)throw new Error(guard.message||'库存有未核对的仓储步骤。');
       if(kind==='close'){setPreview({kind:'close',document,next:closeUnchangedCount(document.value,inventory)});return;}
       const effect=kind==='dispatch'?dispatchTransfer(document.value,inventory):kind==='receive'?receiveTransfer(document.value,inventory,receiveQuantity):applyCount(document.value,inventory);
@@ -162,6 +172,7 @@ export default function WmsWorkflows({canManage,mode}:{canManage:boolean;mode:Wm
         setMessage(preview.kind==='review'?'盘点值已复核并保存；库存尚未更改。请核对差异后过账或无差异结案。':preview.kind==='cancel'?'单据已取消，原因和时间已保存；没有更改库存。':'无差异盘点已结案，记录了核对时间与原快照；没有更改库存。');
       }else{
         const {effect}=preview;
+        assertWmsWorkflowChannelPolicy(effect.inventory,inventoryPolicy,'执行步骤库位');
         const result=await executeInventoryStep(api,preview.document,{stepId:preview.stepId,inventory:effect.inventory,action:effect.action,
           reason:preview.document.value.type==='count'?'count':'reconcile',note:preview.document.value.reason,reference:preview.document.value.reference||preview.document.key,nextValue:effect.next});
         setSelected(result.document);setRetryAllowed(result.state==='retry-allowed');
