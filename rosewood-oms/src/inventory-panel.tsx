@@ -43,8 +43,10 @@ export default function InventoryPanel({sku,entryId,canManage,isGlobalAdmin,edit
   const [wmsComparisons,setWmsComparisons]=useState<WmsComparisonRow[]>([]);
   const saving=useRef(false);
   const regionalRows=rows.filter(r=>['rw-warehouse-asia','rw-warehouse-eu','rw-warehouse-us'].includes(r.supplyChannel?.obj?.key||''));
+  const canRunWmsSync=canManage&&isGlobalAdmin!==false;
+  useEffect(()=>{setEntry(undefined);setPreview(undefined);setError('');},[isGlobalAdmin,roleLabel]);
   async function refreshLatestWmsInventory(){
-    if(!canManage||busy||loading||!regionalRows.length)return;
+    if(!canRunWmsSync||busy||loading||!regionalRows.length)return;
     setBusy(true);setError('');setMessage('');setWmsComparisons([]);
     try{
       const comparisons:WmsComparisonRow[]=[];
@@ -111,7 +113,7 @@ export default function InventoryPanel({sku,entryId,canManage,isGlobalAdmin,edit
     <Text.Detail>在库量为 commercetools 的库存记录，会随订单处理变化，并非仓内实时盘点结果。订单及预留的库存变化可能延迟数秒显示；请先与权威仓库记录核对。</Text.Detail>
     <Spacings.Inline>
       <SecondaryButton label={entryId!==undefined?'刷新当前库存记录':'刷新当前 SKU 库存'} isDisabled={busy||loading} onClick={()=>void reload()}/>
-      {regionalRows.length>0&&<PrimaryButton label="Refresh Latest Inventory (WMS Sync)" isDisabled={!canManage||busy||loading} onClick={()=>void refreshLatestWmsInventory()}/>}
+      {regionalRows.length>0&&<PrimaryButton label="Refresh Latest Inventory (WMS Sync)" isDisabled={!canRunWmsSync||busy||loading} onClick={()=>void refreshLatestWmsInventory()}/>}
     </Spacings.Inline>
     {wmsComparisons.length>0&&<Spacings.Stack scale="s">
       <ContentNotification type="success">WMS Regional Sync Completed: {wmsComparisons.map(c=>`${c.channel}: ${c.before} → ${c.after} (WMS: ${c.wms})`).join(' · ')}</ContentNotification>

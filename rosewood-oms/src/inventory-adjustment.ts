@@ -31,17 +31,63 @@ export function computeSimulatedWmsTarget(channelKey: string | undefined, curren
   return currentOnStock + delta;
 }
 
+export type OperatorRoleView = 'global' | 'hk-property';
+
+export const OPERATOR_ROLE_VIEW_STORAGE_KEY = 'rw.mc.operatorRoleView.v1';
+
+export function readStoredOperatorRoleView(): OperatorRoleView | null {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return null;
+    const raw = window.sessionStorage.getItem(OPERATOR_ROLE_VIEW_STORAGE_KEY);
+    return raw === 'hk-property' || raw === 'global' ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeStoredOperatorRoleView(role: OperatorRoleView | null): void {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return;
+    if (role) window.sessionStorage.setItem(OPERATOR_ROLE_VIEW_STORAGE_KEY, role);
+    else window.sessionStorage.removeItem(OPERATOR_ROLE_VIEW_STORAGE_KEY);
+  } catch {
+    // Ignore restricted iframe storage environments; React state still applies in-session.
+  }
+}
+
 export type InventoryOperatorPolicy = {
   isGlobalAdmin?: boolean;
   editableChannelKeys?: string[];
   lockRegionalToWms?: boolean;
   roleLabel?: string;
+  activeRoleView?: OperatorRoleView;
+  canSwitchRoleView?: boolean;
 };
 
 export function resolveInventoryOperatorPolicy(context: {
   isProjectAdmin?: boolean;
   dataFences?: Record<string, unknown> | null;
+  roleOverride?: OperatorRoleView | null;
 } = {}): InventoryOperatorPolicy {
+  if (context.isProjectAdmin) {
+    if (context.roleOverride === 'hk-property') {
+      return {
+        isGlobalAdmin: false,
+        editableChannelKeys: [...HOTEL_STORE_LOCAL_CHANNELS['rosewood-hk']],
+        lockRegionalToWms: true,
+        roleLabel: 'HK Property Admin (rosewood-hk)',
+        activeRoleView: 'hk-property',
+        canSwitchRoleView: true,
+      };
+    }
+    return {
+      isGlobalAdmin: true,
+      lockRegionalToWms: true,
+      roleLabel: 'Global Admin',
+      activeRoleView: 'global',
+      canSwitchRoleView: true,
+    };
+  }
   const storeFences = (context.dataFences as {store?: Record<string, Record<string, {values?: unknown[]} | null> | null>} | null | undefined)?.store;
   const fencedStores = new Set<string>();
   if (storeFences && typeof storeFences === 'object') {
@@ -57,15 +103,15 @@ export function resolveInventoryOperatorPolicy(context: {
   }
   const hasGlobalFence = fencedStores.has('rosewood-us') || fencedStores.has('rosewood-global');
   const hotelStoreKeys = [...fencedStores].filter(key => Object.prototype.hasOwnProperty.call(HOTEL_STORE_LOCAL_CHANNELS, key));
-  if (hotelStoreKeys.length > 0 && !hasGlobalFence && !context.isProjectAdmin) {
+  if (hotelStoreKeys.length > 0 && !hasGlobalFence) {
     const editableChannelKeys = [...new Set(hotelStoreKeys.flatMap(key => HOTEL_STORE_LOCAL_CHANNELS[key]))];
     const roleLabel = hotelStoreKeys.length === 1 && hotelStoreKeys[0] === 'rosewood-hk'
       ? 'HK Property Admin (rosewood-hk)'
       : `Property Admin (${hotelStoreKeys.join(', ')})`;
-    return {isGlobalAdmin: false, editableChannelKeys, lockRegionalToWms: true, roleLabel};
+    return {isGlobalAdmin: false, editableChannelKeys, lockRegionalToWms: true, roleLabel, activeRoleView: 'hk-property', canSwitchRoleView: false};
   }
-  if (context.isProjectAdmin || hasGlobalFence) {
-    return {isGlobalAdmin: true, lockRegionalToWms: true, roleLabel: 'Global Admin'};
+  if (hasGlobalFence) {
+    return {isGlobalAdmin: true, lockRegionalToWms: true, roleLabel: 'Global Admin', activeRoleView: 'global', canSwitchRoleView: false};
   }
   return {};
 }

@@ -146,4 +146,24 @@ test('operator policy derives HK Property Admin vs Global Admin per-channel writ
   assert.equal(computeSimulatedWmsTarget('rw-warehouse-asia', 8), 12);
   assert.equal(computeSimulatedWmsTarget('rw-warehouse-eu', 14), 16);
   assert.equal(computeSimulatedWmsTarget('rw-warehouse-us', 20), 24);
+
+  // Dual-role view switcher: Project Admin can toggle between Global Admin and HK Property Admin
+  assert.equal(globalPolicy.canSwitchRoleView, true);
+  assert.equal(globalPolicy.activeRoleView, 'global');
+  const switchedHk = resolveInventoryOperatorPolicy({isProjectAdmin: true, roleOverride: 'hk-property'});
+  assert.equal(switchedHk.canSwitchRoleView, true);
+  assert.equal(switchedHk.activeRoleView, 'hk-property');
+  assert.equal(switchedHk.isGlobalAdmin, false);
+  assert.equal(switchedHk.roleLabel, 'HK Property Admin (rosewood-hk)');
+  assert.deepEqual(switchedHk.editableChannelKeys, ['rw-hotel-hk', 'rw-warehouse-hk']);
+
+  // Non-admin hotel operator CANNOT escalate via roleOverride
+  const nonAdminAttempt = resolveInventoryOperatorPolicy({
+    isProjectAdmin: false,
+    roleOverride: 'global',
+    dataFences: {store: {orders: {canManageOrders: {values: ['rosewood-hk']}}}},
+  });
+  assert.equal(nonAdminAttempt.canSwitchRoleView, false);
+  assert.equal(nonAdminAttempt.isGlobalAdmin, false);
+  assert.equal(nonAdminAttempt.roleLabel, 'HK Property Admin (rosewood-hk)');
 });

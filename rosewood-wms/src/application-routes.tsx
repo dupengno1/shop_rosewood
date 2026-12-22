@@ -18,13 +18,13 @@ import {errorMessage} from './domain';
 import ProductPanel from './product-panel';
 import OrderPanel from './order-panel';
 import InventoryPanel from './inventory-panel';
-import {resolveInventoryOperatorPolicy, type InventoryOperatorPolicy} from './inventory-adjustment';
+import {readStoredOperatorRoleView, resolveInventoryOperatorPolicy, writeStoredOperatorRoleView, type InventoryOperatorPolicy, type OperatorRoleView} from './inventory-adjustment';
 import QualityWorkbench from './quality-workbench';
 import WmsWorkflows from './wms-workflows';
 import ProductOperationsWorkbench from './product-operations';
 import SalesDashboardPanel from './sales-dashboard-panel';
 import type {QualityScan} from './quality-scan';
-import {NativeLink, Notice, Section} from './shared';
+import {NativeLink, Notice, OperatorRoleSwitcher, Section} from './shared';
 import {
   applicationModule, normalizeSearch, pageFromQuery, buildListQuery, skuProductQuery,
   orderListRow, productListRow, inventoryListRow, nativeEntityUrl, verifiedInventoryLinks,
@@ -243,7 +243,12 @@ export default function ApplicationRoutes() {
     isProjectAdmin: Boolean(context.project?.isUserAdminOfCurrentProject),
     dataFences: (context as unknown as {dataFences?: Record<string, unknown> | null}).dataFences,
   }));
-  const inventoryPolicy = resolveInventoryOperatorPolicy({isProjectAdmin, dataFences});
+  const [roleOverride, setRoleOverride] = useState<OperatorRoleView | null>(() => readStoredOperatorRoleView());
+  const selectRole = (next: OperatorRoleView) => {
+    setRoleOverride(next);
+    writeStoredOperatorRoleView(next);
+  };
+  const inventoryPolicy = resolveInventoryOperatorPolicy({isProjectAdmin, dataFences, roleOverride});
   const permissions = entryPointUriPathToPermissionKeys(entryPoint || 'unknown-application',['price-editing','publishing']);
   const canView = useIsAuthorized({demandedPermissions: [permissions.View]});
   const canManage = useIsAuthorized({demandedPermissions: [permissions.Manage]});
@@ -255,6 +260,7 @@ export default function ApplicationRoutes() {
     <Spacings.Stack scale="l">
       {!module || !project ? <ContentNotification type="error">The application or project context is unavailable. Reopen OMS, WMS or Sales Dashboard from the Merchant Center menu.</ContentNotification> :
         !canView ? <ContentNotification type="error">Your team does not have View permission for this application. Contact your Merchant Center administrator.</ContentNotification> : <React.Fragment>
+          {(module === 'wms' || module === 'pim') && <OperatorRoleSwitcher policy={inventoryPolicy} onSelectRole={selectRole}/>}
           {!canManage && module !== 'sales' && <ContentNotification type="info">Read-only access. Saving requires View and edit permission for this application.</ContentNotification>}
           <ApplicationWorkspace key={`${project}/${entryPoint}`} module={module} project={project} canManage={canManage} canEditPrices={canEditPrices} canPublish={canPublish} inventoryPolicy={inventoryPolicy}/>
         </React.Fragment>}

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, {useState} from 'react';
 import {useCustomViewContext} from '@commercetools-frontend/application-shell-connectors';
 import {computeCustomViewPermissionsKeys} from '@commercetools-frontend/application-config/ssr';
 import {useIsAuthorized} from '@commercetools-frontend/permissions';
@@ -9,8 +9,8 @@ import {parseHostUrl} from './domain';
 import ProductPanel from './product-panel';
 import OrderPanel from './order-panel';
 import InventoryPanel from './inventory-panel';
-import {resolveInventoryOperatorPolicy} from './inventory-adjustment';
-import {Section} from './shared';
+import {readStoredOperatorRoleView, resolveInventoryOperatorPolicy, writeStoredOperatorRoleView, type OperatorRoleView} from './inventory-adjustment';
+import {OperatorRoleSwitcher, Section} from './shared';
 
 const permissions = computeCustomViewPermissionsKeys(['price-editing','publishing']);
 
@@ -31,15 +31,21 @@ export default function Routes() {
     isProjectAdmin: Boolean(context.project?.isUserAdminOfCurrentProject),
     dataFences: (context as unknown as {dataFences?: Record<string, unknown> | null}).dataFences,
   }));
+  const [roleOverride, setRoleOverride] = useState<OperatorRoleView | null>(() => readStoredOperatorRoleView());
+  const selectRole = (next: OperatorRoleView) => {
+    setRoleOverride(next);
+    writeStoredOperatorRoleView(next);
+  };
   const canManage = useIsAuthorized({demandedPermissions:[permissions.Manage]});
   const canEditPrices = useIsAuthorized({demandedPermissions:[permissions.ManagePriceEditing]});
   const canPublish = useIsAuthorized({demandedPermissions:[permissions.ManagePublishing]});
-  const inventoryPolicy = resolveInventoryOperatorPolicy({isProjectAdmin, dataFences});
+  const inventoryPolicy = resolveInventoryOperatorPolicy({isProjectAdmin, dataFences, roleOverride});
   const context = parseHostUrl(hostUrl || '', projectKey || '');
   const diagnosticPath = supportDiagnosticPath(hostUrl || '');
   return <React.Fragment><Spacings.Stack scale="l">
     <Text.Headline as="h2">Rosewood Operations</Text.Headline>
     <Text.Detail>Operational information for the current Merchant Center project.</Text.Detail>
+    {context.kind === 'product' && <OperatorRoleSwitcher policy={inventoryPolicy} onSelectRole={selectRole}/>}
     {diagnosticPath && <Section title="Support diagnostics">
       <Text.Detail>Source: registered configuration supplied by the Merchant Center Custom View context.</Text.Detail>
       <Text.Detail>Custom View ID：{customViewConfig.id}</Text.Detail>

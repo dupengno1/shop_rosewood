@@ -284,12 +284,16 @@ test('production HK HotelManagement and InventoryPanel enforce Step 6 3-warehous
   assert.match(text(),/rw-warehouse-us: 20 → 24 \(WMS: 24\)/);
   assert.match(text(),/✓ Matched/);
 
-  await React.act(async()=>{root.render(React.createElement(IntlProvider,{locale:'en',messages:{}},React.createElement(InventoryPanel,{key:'hk-edit',sku:'PROP-HK-COCKTAIL-006',canManage:true,isGlobalAdmin:false,editableChannelKeys:['rw-hotel-hk'],lockRegionalToWms:true,roleLabel:'HK Property Admin (rosewood-hk)'})));});
+  await React.act(async()=>{root.render(React.createElement(IntlProvider,{locale:'en',messages:{}},React.createElement(InventoryPanel,{key:'cocktail-switch',sku:'PROP-HK-COCKTAIL-006',canManage:true,isGlobalAdmin:false,editableChannelKeys:['rw-hotel-hk'],lockRegionalToWms:true,roleLabel:'HK Property Admin (rosewood-hk)'})));});
   assert.match(text(),/当前库存治理视角：HK Property Admin \(rosewood-hk\)/);
   const adjustBtn=Array.from(dom.window.document.querySelectorAll('button')).find((b:any)=>b.textContent==='更正') as HTMLButtonElement|undefined;
   assert.ok(adjustBtn&&!adjustBtn.disabled,'HK Property Admin must be able to adjust rw-hotel-hk stock');
+  await React.act(async()=>{adjustBtn!.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}));});
+  assert.ok(dom.window.document.querySelector('input[name="quantity"]'),'Adjustment form opens for HK Property Admin');
 
-  await React.act(async()=>{root.render(React.createElement(IntlProvider,{locale:'en',messages:{}},React.createElement(InventoryPanel,{key:'glb-ro',sku:'PROP-HK-COCKTAIL-006',canManage:true,isGlobalAdmin:true,lockRegionalToWms:true,roleLabel:'Global Admin'})));});
+  // Switching the same mounted panel to Global Admin must auto-close the open edit form and lock rw-hotel-hk read-only
+  await React.act(async()=>{root.render(React.createElement(IntlProvider,{locale:'en',messages:{}},React.createElement(InventoryPanel,{key:'cocktail-switch',sku:'PROP-HK-COCKTAIL-006',canManage:true,isGlobalAdmin:true,lockRegionalToWms:true,roleLabel:'Global Admin'})));});
+  assert.equal(dom.window.document.querySelector('input[name="quantity"]'),null,'Open edit form must close immediately when switching to Global Admin');
   assert.match(text(),/只读（酒店自有库存，Global Admin 仅可查看）/);
   assert.equal(Array.from(dom.window.document.querySelectorAll('button')).some((b:any)=>b.textContent==='更正'),false);
  }finally{await React.act(async()=>{root.unmount();});dom.window.close();for(const [name,descriptor]of previous)if(descriptor)Object.defineProperty(globals,name,descriptor);else delete globals[name];}
