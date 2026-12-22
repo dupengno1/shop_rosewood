@@ -18,6 +18,7 @@ import {errorMessage} from './domain';
 import ProductPanel from './product-panel';
 import OrderPanel from './order-panel';
 import InventoryPanel from './inventory-panel';
+import {resolveInventoryOperatorPolicy, type InventoryOperatorPolicy} from './inventory-adjustment';
 import QualityWorkbench from './quality-workbench';
 import WmsWorkflows from './wms-workflows';
 import ProductOperationsWorkbench from './product-operations';
@@ -194,7 +195,7 @@ function VerifiedProductInventoryLinks({sku, project}: {sku: string; project: st
     <Text.Detail>No native product variant was found for this SKU. Inventory can exist independently of a product.</Text.Detail>}</React.Fragment>;
 }
 
-function ApplicationWorkspace({module, project, canManage,canEditPrices,canPublish}: {module: ApplicationModule; project: string; canManage: boolean;canEditPrices:boolean;canPublish:boolean}) {
+function ApplicationWorkspace({module, project, canManage,canEditPrices,canPublish,inventoryPolicy}: {module: ApplicationModule; project: string; canManage: boolean;canEditPrices:boolean;canPublish:boolean;inventoryPolicy:InventoryOperatorPolicy}) {
   const location = useLocation(), history = useHistory();
   const [qualitySnapshot,setQualitySnapshot]=useState<QualityScan>({checked:0,rows:[],complete:false,limited:false});
   const query = readHashState(location);
@@ -227,19 +228,22 @@ function ApplicationWorkspace({module, project, canManage,canEditPrices,canPubli
     <Spacings.Inline><SecondaryButton label="Back to List" onClick={back}/></Spacings.Inline>
     {!valid ? <ContentNotification type="error">The resource identifier is invalid. Return to the list and select it again.</ContentNotification> : module === 'oms' ?
       <OrderPanel key={selected} id={selected} canManage={canManage} nativeUrl={nativeEntityUrl(project, 'orders', selected, window.location.origin)}/> : module === 'pim' ?
-      <ProductPanel key={selected} id={selected} canManage={canManage} canEditPrices={canEditPrices} canPublish={canPublish} nativeUrl={nativeEntityUrl(project, 'products', selected, window.location.origin)} mode="pim"/> :
+      <ProductPanel key={selected} id={selected} canManage={canManage} canEditPrices={canEditPrices} canPublish={canPublish} inventoryPolicy={inventoryPolicy} nativeUrl={nativeEntityUrl(project, 'products', selected, window.location.origin)} mode="pim"/> :
       <Section title={`SKU · ${selected}`}>
         <VerifiedProductInventoryLinks sku={selected} project={project}/>
-        <InventoryPanel key={selected} sku={selected} canManage={canManage}/>
+        <InventoryPanel key={selected} sku={selected} canManage={canManage} {...inventoryPolicy}/>
       </Section>}
   </Spacings.Stack></React.Fragment>;
 }
 
 export default function ApplicationRoutes() {
-  const {project, entryPoint} = useApplicationContext(context => ({
+  const {project, entryPoint, isProjectAdmin, dataFences} = useApplicationContext(context => ({
     project: context.project?.key,
     entryPoint: context.environment.entryPointUriPath || '',
+    isProjectAdmin: Boolean(context.project?.isUserAdminOfCurrentProject),
+    dataFences: (context as unknown as {dataFences?: Record<string, unknown> | null}).dataFences,
   }));
+  const inventoryPolicy = resolveInventoryOperatorPolicy({isProjectAdmin, dataFences});
   const permissions = entryPointUriPathToPermissionKeys(entryPoint || 'unknown-application',['price-editing','publishing']);
   const canView = useIsAuthorized({demandedPermissions: [permissions.View]});
   const canManage = useIsAuthorized({demandedPermissions: [permissions.Manage]});
@@ -252,7 +256,7 @@ export default function ApplicationRoutes() {
       {!module || !project ? <ContentNotification type="error">The application or project context is unavailable. Reopen OMS, WMS or Sales Dashboard from the Merchant Center menu.</ContentNotification> :
         !canView ? <ContentNotification type="error">Your team does not have View permission for this application. Contact your Merchant Center administrator.</ContentNotification> : <React.Fragment>
           {!canManage && module !== 'sales' && <ContentNotification type="info">Read-only access. Saving requires View and edit permission for this application.</ContentNotification>}
-          <ApplicationWorkspace key={`${project}/${entryPoint}`} module={module} project={project} canManage={canManage} canEditPrices={canEditPrices} canPublish={canPublish}/>
+          <ApplicationWorkspace key={`${project}/${entryPoint}`} module={module} project={project} canManage={canManage} canEditPrices={canEditPrices} canPublish={canPublish} inventoryPolicy={inventoryPolicy}/>
         </React.Fragment>}
     </Spacings.Stack>
   </InfoMainPage></React.Fragment>;

@@ -9,6 +9,7 @@ import {parseHostUrl} from './domain';
 import ProductPanel from './product-panel';
 import OrderPanel from './order-panel';
 import InventoryPanel from './inventory-panel';
+import {resolveInventoryOperatorPolicy} from './inventory-adjustment';
 import {Section} from './shared';
 
 const permissions = computeCustomViewPermissionsKeys(['price-editing','publishing']);
@@ -23,14 +24,17 @@ function supportDiagnosticPath(hostUrl: string): string | null {
 }
 
 export default function Routes() {
-  const {hostUrl, projectKey, customViewConfig} = useCustomViewContext(context => ({
+  const {hostUrl, projectKey, customViewConfig, isProjectAdmin, dataFences} = useCustomViewContext(context => ({
     hostUrl: context.hostUrl,
     projectKey: context.project?.key,
     customViewConfig: context.customViewConfig,
+    isProjectAdmin: Boolean(context.project?.isUserAdminOfCurrentProject),
+    dataFences: (context as unknown as {dataFences?: Record<string, unknown> | null}).dataFences,
   }));
   const canManage = useIsAuthorized({demandedPermissions:[permissions.Manage]});
   const canEditPrices = useIsAuthorized({demandedPermissions:[permissions.ManagePriceEditing]});
   const canPublish = useIsAuthorized({demandedPermissions:[permissions.ManagePublishing]});
+  const inventoryPolicy = resolveInventoryOperatorPolicy({isProjectAdmin, dataFences});
   const context = parseHostUrl(hostUrl || '', projectKey || '');
   const diagnosticPath = supportDiagnosticPath(hostUrl || '');
   return <React.Fragment><Spacings.Stack scale="l">
@@ -45,8 +49,8 @@ export default function Routes() {
       <ul>{customViewConfig.locators.map(locator => <li key={locator}><code>{locator}</code></li>)}</ul>
     </Section>}
     {!canManage && <ContentNotification type="info">Read-only access. Saving requires View and edit permission for this Custom View.</ContentNotification>}
-    {context.kind === 'product' && context.inventoryId ? <Section title="WMS · Inventory Record"><InventoryPanel key={context.inventoryId} entryId={context.inventoryId} canManage={canManage}/></Section> :
-      context.kind === 'product' && context.id ? <ProductPanel key={`${context.id}:${context.variantId || ''}`} id={context.id} variantId={context.variantId} nativeUrl={context.nativeUrl || hostUrl} canManage={canManage} canEditPrices={canEditPrices} canPublish={canPublish}/> :
+    {context.kind === 'product' && context.inventoryId ? <Section title="WMS · Inventory Record"><InventoryPanel key={context.inventoryId} entryId={context.inventoryId} canManage={canManage} {...inventoryPolicy}/></Section> :
+      context.kind === 'product' && context.id ? <ProductPanel key={`${context.id}:${context.variantId || ''}`} id={context.id} variantId={context.variantId} nativeUrl={context.nativeUrl || hostUrl} canManage={canManage} canEditPrices={canEditPrices} canPublish={canPublish} inventoryPolicy={inventoryPolicy}/> :
       context.kind === 'order' && context.id ? <OrderPanel key={context.id} id={context.id} nativeUrl={context.nativeUrl || hostUrl} canManage={canManage}/> :
       <ContentNotification type="info">Open this panel from a product, variant inventory or order details page.</ContentNotification>}
   </Spacings.Stack></React.Fragment>;

@@ -254,16 +254,77 @@ export function createDeliveryOrderRecord(order:OmsOrder,data:OmsOperations,inpu
   return validateOmsOperations({...data,deliveryOrders:[...(data.deliveryOrders||[]),row]},order.id);
 }
 
+export type OmsDeliveryOperatorActor={
+  role:'property_admin'|'global_admin';
+  storeKey?:string;
+  allowedStoreKeys?:readonly string[];
+  operatorId:string;
+};
+
+export type OmsOrderManageFenceInput={
+  store?:{
+    orders?:{
+      canManageOrders?:{values?:string[]}|null;
+    }|null;
+  }|null;
+}|null|undefined;
+
+export function resolveOmsDeliveryOperatorActor(context:{
+  operatorId?:string|null;
+  isProjectAdmin?:boolean;
+  dataFences?:OmsOrderManageFenceInput;
+}):OmsDeliveryOperatorActor|null{
+  const cleanOperator=typeof context.operatorId==='string'?context.operatorId.trim():'';
+  if(!cleanOperator)return null;
+  const fenceValues=context.dataFences?.store?.orders?.canManageOrders?.values;
+  if(Array.isArray(fenceValues)){
+    const stores=[...new Set(fenceValues.map(v=>String(v||'').trim()).filter(v=>v&&!v.toLowerCase().includes('b2b')))].sort();
+    if(!stores.length)return null;
+    const hasGlobalStore=stores.includes('rosewood-global')||stores.includes('rosewood-us');
+    if(!context.isProjectAdmin&&!hasGlobalStore){
+      return {
+        role:'property_admin',
+        allowedStoreKeys:stores,
+        ...(stores.length===1&&{storeKey:stores[0]}),
+        operatorId:cleanOperator,
+      };
+    }
+    return {role:'global_admin',operatorId:cleanOperator};
+  }
+  if(context.isProjectAdmin){
+    return {role:'global_admin',operatorId:cleanOperator};
+  }
+  // Fail-closed: non-project-admin without an explicit Store manage-orders data fence cannot assume another hotel's storeKey.
+  return null;
+}
+
+export function canActorManagePropertyDeliveryOrder(
+  actor:OmsDeliveryOperatorActor|null|undefined,
+  row:Pick<DeliveryOrderRecord,'fulfilmentActor'|'fulfilmentStoreKey'>
+):boolean{
+  if(!actor||row.fulfilmentActor!=='property')return false;
+  if(actor.role==='global_admin')return true;
+  const allowed=actor.allowedStoreKeys??(actor.storeKey?[actor.storeKey]:[]);
+  return typeof row.fulfilmentStoreKey==='string'&&row.fulfilmentStoreKey.length>0&&allowed.includes(row.fulfilmentStoreKey);
+}
+
 export function bulkUpdatePropertyDeliveryOrders(
   order:OmsOrder,
   data:OmsOperations,
-  actor:{role:'property_admin'|'global_admin';storeKey?:string;operatorId:string},
+  actor:OmsDeliveryOperatorActor,
   updates:Array<{code:string;status:DeliveryOrderStatus;trackingNumber?:string}>,
   at=new Date().toISOString()
 ):OmsOperations{
   validateOmsOperations(data,order.id);
   check(order.orderState!=='Cancelled','Cancelled orders cannot update delivery orders.');
+  check(actor&&['property_admin','global_admin'].includes(actor.role),'Authenticated delivery order operator role is required.');
   check(Array.isArray(updates)&&updates.length>0,'Select at least one delivery order to update.');
+  const allowedStores=actor.role==='property_admin'
+    ? [...new Set([...(actor.allowedStoreKeys||[]),...(actor.storeKey?[actor.storeKey]:[])].map(s=>s.trim()).filter(Boolean))]
+    : [];
+  if(actor.role==='property_admin'){
+    check(allowedStores.length>0,'Property staff session has no authorized hotel Store assignment.');
+  }
   const existing=new Map((data.deliveryOrders||[]).map(row=>[row.code,row]));
   const staged=new Map<string,DeliveryOrderRecord>();
   for(const patch of updates){
@@ -271,7 +332,7 @@ export function bulkUpdatePropertyDeliveryOrders(
     check(current,`Delivery order ${patch.code} does not exist on this order.`);
     check(current.fulfilmentActor==='property',`Delivery order ${patch.code} is fulfilled by ${current.fulfilmentActor.toUpperCase()} and cannot be updated manually by property staff.`);
     if(actor.role==='property_admin'){
-      check(Boolean(actor.storeKey)&&current.fulfilmentStoreKey===actor.storeKey,`Property staff at ${actor.storeKey||'unknown'} can only update delivery orders fulfilled by their own hotel.`);
+      check(Boolean(current.fulfilmentStoreKey)&&allowedStores.includes(current.fulfilmentStoreKey!),`Property staff at ${allowedStores.join(', ')} can only update delivery orders fulfilled by their own hotel.`);
     }
     const sequence=APPENDIX_A_SEQUENCES[current.fulfilmentMethod];
     const fromIndex=sequence.indexOf(current.status),toIndex=sequence.indexOf(patch.status);

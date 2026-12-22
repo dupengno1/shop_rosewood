@@ -12,16 +12,27 @@ import {useCommerceApi,localized,type Inventory} from './api';
 import {errorMessage} from './domain';
 import {readInventoryRows} from './inventory-data';
 import {
-  INVENTORY_ADJUSTMENT_REASONS, buildInventoryAdjustment, inventoryAdjustmentBlock,
+  INVENTORY_ADJUSTMENT_REASONS, buildInventoryAdjustment, computeSimulatedWmsTarget, inventoryAdjustmentBlock,
   inventoryAdjustmentReasonLabel, latestInventoryAdjustment, previewInventoryAdjustment,
+  resolveInventoryRowWritePolicy,
   type InventoryAdjustmentPreview,
 } from './inventory-adjustment';
 import {Notice} from './shared';
 import {inspectInventoryReceipt} from './inventory-workflow';
 
-type Props = {canManage:boolean} & ({sku:string;entryId?:never}|{entryId:string;sku?:never});
+export {resolveInventoryRowWritePolicy};
 
-export default function InventoryPanel({sku,entryId,canManage}:Props) {
+type WmsComparisonRow = {id:string;channel:string;before:number;wms:number;after:number};
+
+type Props = {
+  canManage:boolean;
+  isGlobalAdmin?:boolean;
+  editableChannelKeys?:string[];
+  lockRegionalToWms?:boolean;
+  roleLabel?:string;
+} & ({sku:string;entryId?:never}|{entryId:string;sku?:never});
+
+export default function InventoryPanel({sku,entryId,canManage,isGlobalAdmin,editableChannelKeys,lockRegionalToWms,roleLabel}:Props) {
   const api=useCommerceApi();
   const [rows,setRows]=React.useState<Inventory[]>([]),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false);
   const [error,setError]=useState(''),[message,setMessage]=useState('');
@@ -29,22 +40,23 @@ export default function InventoryPanel({sku,entryId,canManage}:Props) {
   const [reason,setReason]=useState(''),[note,setNote]=useState(''),[reference,setReference]=useState('');
   const [preview,setPreview]=useState<InventoryAdjustmentPreview>();
   const [workflowBlocks,setWorkflowBlocks]=useState<Record<string,string>>({});
-  const [wmsComparisons,setWmsComparisons]=useState<Array<{channel:string;before:number;wms:number;after:number}>>([]);
+  const [wmsComparisons,setWmsComparisons]=useState<WmsComparisonRow[]>([]);
   const saving=useRef(false);
   const regionalRows=rows.filter(r=>['rw-warehouse-asia','rw-warehouse-eu','rw-warehouse-us'].includes(r.supplyChannel?.obj?.key||''));
   async function refreshLatestWmsInventory(){
     if(!canManage||busy||loading||!regionalRows.length)return;
     setBusy(true);setError('');setMessage('');setWmsComparisons([]);
     try{
-      const comparisons:Array<{channel:string;before:number;wms:number;after:number}>=[];
+      const comparisons:WmsComparisonRow[]=[];
       const updatedById=new Map<string,Inventory>();
       for(const row of regionalRows){
         const fresh=await api<Inventory>(`inventory/${row.id}?expand=supplyChannel`);
         const guard=await inspectInventoryReceipt(api,fresh);if(guard.blocked)throw new Error(guard.message||'Unverified warehouse step exists.');
-        const simulatedWms=fresh.quantityOnStock+2;
+        const channelKey=fresh.supplyChannel?.obj?.key||row.supplyChannel?.obj?.key||row.id;
+        const simulatedWms=computeSimulatedWmsTarget(channelKey,fresh.quantityOnStock);
         const saved=await api<Inventory>(`inventory/${fresh.id}?expand=supplyChannel`,{version:fresh.version,actions:[{action:'changeQuantity',quantity:simulatedWms}]});
         updatedById.set(saved.id,saved);
-        comparisons.push({channel:row.supplyChannel?.obj?.key||row.id,before:fresh.quantityOnStock,wms:simulatedWms,after:saved.quantityOnStock});
+        comparisons.push({id:fresh.id,channel:channelKey,before:fresh.quantityOnStock,wms:simulatedWms,after:saved.quantityOnStock});
       }
       setRows(prev=>prev.map(r=>updatedById.get(r.id)||r));
       setWmsComparisons(comparisons);
@@ -70,6 +82,8 @@ export default function InventoryPanel({sku,entryId,canManage}:Props) {
     setBusy(true);setPreview(undefined);setError('');
     try{
       const fresh=await api<Inventory>(`inventory/${entry.id}?expand=supplyChannel`);
+      const policy=resolveInventoryRowWritePolicy(fresh,{isGlobalAdmin,editableChannelKeys,lockRegionalToWms});
+      if(!policy.canManualAdjust)throw new Error(policy.blockReason||'当前角色对此仓库为只读权限。');
       const guard=await inspectInventoryReceipt(api,fresh);if(guard.blocked)throw new Error(guard.message||'此库存有未核对的仓储步骤。');
       if(fresh.version!==entry.version||fresh.quantityOnStock!==entry.quantityOnStock)throw new Error('库存已变化，请刷新库存并重新输入更正数量。');
       setPreview(previewInventoryAdjustment(fresh,quantity,{reason,note,reference}));
@@ -80,6 +94,8 @@ export default function InventoryPanel({sku,entryId,canManage}:Props) {
     saving.current=true;setBusy(true);setError('');setMessage('');
     try {
       const fresh=await api<Inventory>(`inventory/${entry.id}?expand=supplyChannel`);
+      const policy=resolveInventoryRowWritePolicy(fresh,{isGlobalAdmin,editableChannelKeys,lockRegionalToWms});
+      if(!policy.canManualAdjust)throw new Error(policy.blockReason||'当前角色对此仓库为只读权限。');
       const guard=await inspectInventoryReceipt(api,fresh);if(guard.blocked)throw new Error(guard.message||'此库存有未核对的仓储步骤。');
       const update=buildInventoryAdjustment(fresh,preview);
       const updated=await api<Inventory>(`inventory/${entry.id}?expand=supplyChannel`,update);
@@ -91,18 +107,23 @@ export default function InventoryPanel({sku,entryId,canManage}:Props) {
   return <Spacings.Stack scale="m">
     <Notice error={error} message={message}/>
     {entryId!==undefined&&<Text.Detail>当前库存记录 · SKU {rows[0]?.sku || (loading?'正在读取':'未加载')} · {entryId}</Text.Detail>}
+    {roleLabel&&<Text.Detail>当前库存治理视角：{roleLabel}</Text.Detail>}
     <Text.Detail>在库量为 commercetools 的库存记录，会随订单处理变化，并非仓内实时盘点结果。订单及预留的库存变化可能延迟数秒显示；请先与权威仓库记录核对。</Text.Detail>
     <Spacings.Inline>
       <SecondaryButton label={entryId!==undefined?'刷新当前库存记录':'刷新当前 SKU 库存'} isDisabled={busy||loading} onClick={()=>void reload()}/>
       {regionalRows.length>0&&<PrimaryButton label="Refresh Latest Inventory (WMS Sync)" isDisabled={!canManage||busy||loading} onClick={()=>void refreshLatestWmsInventory()}/>}
     </Spacings.Inline>
-    {wmsComparisons.length>0&&<ContentNotification type="success">WMS Regional Sync Completed: {wmsComparisons.map(c=>`${c.channel}: ${c.before} → ${c.after} (WMS: ${c.wms})`).join(' · ')}</ContentNotification>}
+    {wmsComparisons.length>0&&<Spacings.Stack scale="s">
+      <ContentNotification type="success">WMS Regional Sync Completed: {wmsComparisons.map(c=>`${c.channel}: ${c.before} → ${c.after} (WMS: ${c.wms})`).join(' · ')}</ContentNotification>
+      <DataTable<WmsComparisonRow> isCondensed rows={wmsComparisons} columns={[{key:'channel',label:'Regional Warehouse'},{key:'before',label:'Before Sync (CT)'},{key:'wms',label:'Simulated WMS Feed'},{key:'after',label:'Refreshed CT Stock'},{key:'match',label:'WMS Reconciliation'}]} itemRenderer={(row,col)=>col.key==='match'?(row.after===row.wms?'✓ Matched':'Mismatch'):row[col.key as 'channel'|'before'|'wms'|'after']}/>
+    </Spacings.Stack>}
     {loading?<LoadingSpinner/>:rows.length?<DataTable<Inventory> isCondensed rows={rows} columns={[{key:'location',label:'Supply Channel'},{key:'quantity',label:'在库量'},{key:'available',label:'可用量'},{key:'reserved',label:'预留差额'},{key:'edit',label:'操作'}]} itemRenderer={(row,column)=>{
       if(column.key==='location')return row.supplyChannel?.obj?.key || (row.supplyChannel?.obj?.name?localized(row.supplyChannel.obj.name):row.supplyChannel?.id) || '无 Supply Channel';
       if(column.key==='quantity')return row.quantityOnStock;
       if(column.key==='available')return row.availableQuantity;
       if(column.key==='reserved')return row.quantityOnStock>=row.availableQuantity?row.quantityOnStock-row.availableQuantity:'—';
-      const block=workflowBlocks[row.id]||inventoryAdjustmentBlock(row);
+      const policy=resolveInventoryRowWritePolicy(row,{isGlobalAdmin,editableChannelKeys,lockRegionalToWms});
+      const block=workflowBlocks[row.id]||inventoryAdjustmentBlock(row)||(!policy.canManualAdjust?policy.blockReason:undefined);
       return block?<Text.Detail>{block}</Text.Detail>:<SecondaryButton label="更正" isDisabled={!canManage||busy} onClick={()=>{setEntry(row);setQuantity(String(row.quantityOnStock));setReason('');setNote('');setReference('');setPreview(undefined);setError('');setMessage('');}}/>;
     }}/>:!error&&<ContentNotification type="info">此 SKU 没有 InventoryEntry。本面板不将缺失记录解释为零库存，也不自动创建仓库。</ContentNotification>}
     {rows.map(row=>{

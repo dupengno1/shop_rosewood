@@ -9,13 +9,13 @@ import {
 } from './sales-dashboard';
 
 test('Section 5-003 & 5-004: split orders count once at purchasing site and exclude shipping, duties, and taxes', () => {
-  const londonSplitOrder: CommerceDashboardOrder = {
-    id: 'ord-lon-4split',
-    orderNumber: 'RW-LON-1002',
+  const hkSplitOrder: CommerceDashboardOrder = {
+    id: 'ord-hk-4split',
+    orderNumber: 'RW-HK-1002',
     createdAt: '2026-12-20T11:00:00.000Z',
     orderState: 'Open',
     paymentState: 'Paid',
-    store: {key: 'rosewood-london'},
+    store: {key: 'rosewood-hk'},
     totalPrice: {centAmount: 45970, currencyCode: 'USD', fractionDigits: 2},
     shippingInfo: {
       price: {centAmount: 3700},
@@ -23,8 +23,8 @@ test('Section 5-003 & 5-004: split orders count once at purchasing site and excl
     },
     lineItems: [
       {id: '1', name: {en: 'Signature candle'}, quantity: 1, variant: {sku: 'RW-GLB-CANDLE-001'}, totalPrice: {centAmount: 8500}, supplyChannel: {obj: {key: 'rw-warehouse-asia'}}},
-      {id: '2', name: {en: 'Bottled cocktail'}, quantity: 1, variant: {sku: 'PROP-LON-COCKTAIL-006'}, totalPrice: {centAmount: 8800}, supplyChannel: {obj: {key: 'rw-hotel-london'}}},
-      {id: '3', name: {en: 'Cake'}, quantity: 1, variant: {sku: 'PROP-LON-CAKE-007'}, totalPrice: {centAmount: 7600}, supplyChannel: {obj: {key: 'rw-hotel-london'}}},
+      {id: '2', name: {en: 'Bottled cocktail'}, quantity: 1, variant: {sku: 'PROP-HK-COCKTAIL-006'}, totalPrice: {centAmount: 8800}, supplyChannel: {obj: {key: 'rw-hotel-hk'}}},
+      {id: '3', name: {en: 'Cake'}, quantity: 1, variant: {sku: 'PROP-HK-CAKE-007'}, totalPrice: {centAmount: 7600}, supplyChannel: {obj: {key: 'rw-hotel-hk'}}},
       {id: '4', name: {en: 'E-gift card'}, quantity: 1, variant: {sku: 'RW-GLB-EGIFT-004'}, totalPrice: {centAmount: 15000}},
     ],
     customLineItems: [
@@ -50,15 +50,15 @@ test('Section 5-003 & 5-004: split orders count once at purchasing site and excl
   };
 
   const priorPeriodOrder: CommerceDashboardOrder = {
-    id: 'ord-lon-prev',
-    orderNumber: 'RW-LON-0900',
+    id: 'ord-hk-prev',
+    orderNumber: 'RW-HK-0900',
     createdAt: '2026-12-13T10:00:00.000Z',
     orderState: 'Open',
     paymentState: 'Paid',
-    store: {key: 'rosewood-london'},
+    store: {key: 'rosewood-hk'},
     totalPrice: {centAmount: 20000, currencyCode: 'USD', fractionDigits: 2},
     lineItems: [
-      {id: '1', name: {en: 'Bottled cocktail'}, quantity: 2, variant: {sku: 'PROP-LON-COCKTAIL-006'}, totalPrice: {centAmount: 20000}},
+      {id: '1', name: {en: 'Bottled cocktail'}, quantity: 2, variant: {sku: 'PROP-HK-COCKTAIL-006'}, totalPrice: {centAmount: 20000}},
     ],
   };
 
@@ -72,12 +72,12 @@ test('Section 5-003 & 5-004: split orders count once at purchasing site and excl
     lineItems: [{id: '1', name: {en: 'Bulk candles'}, quantity: 20, totalPrice: {centAmount: 99900}}],
   };
 
-  assert.equal(computeOrderNetMerchandiseUsdCent(londonSplitOrder).netUsdCent, 39900);
+  assert.equal(computeOrderNetMerchandiseUsdCent(hkSplitOrder).netUsdCent, 39900);
   assert.equal(computeOrderNetMerchandiseUsdCent(globalOrder).netUsdCent, 8500);
 
   // 5-001: Global Admin sees combined totals (2 orders = $484.00), site ranking, and period delta vs prior 7d ($200.00 -> +142%)
   const globalReport = buildMerchantCenterSalesReport({
-    orders: [londonSplitOrder, globalOrder, priorPeriodOrder, b2bOrderIgnored],
+    orders: [hkSplitOrder, globalOrder, priorPeriodOrder, b2bOrderIgnored],
     fenceScope: resolveStoreDataFence(null),
     requestedSite: 'all',
     days: 7,
@@ -92,40 +92,40 @@ test('Section 5-003 & 5-004: split orders count once at purchasing site and excl
   assert.equal(globalReport.summary.previousSalesUsd, 200);
   assert.equal(globalReport.summary.salesDeltaPct, 142);
 
-  // 5-002: Property Admin fenced via Merchant Center dataFences.store.orders to rosewood-london only
-  const londonFence = resolveStoreDataFence({
+  // 5-002: Property Admin fenced via Merchant Center dataFences.store.orders to rosewood-hk only
+  const hkFence = resolveStoreDataFence({
     store: {
       orders: {
-        canViewOrders: {values: ['rosewood-london']},
+        canViewOrders: {values: ['rosewood-hk']},
       },
     },
   });
-  assert.deepEqual(londonFence, {fenced: true, allowedStoreKeys: ['rosewood-london']});
+  assert.deepEqual(hkFence, {fenced: true, allowedStoreKeys: ['rosewood-hk']});
 
-  const londonReport = buildMerchantCenterSalesReport({
-    orders: [londonSplitOrder, globalOrder, priorPeriodOrder],
-    fenceScope: londonFence,
-    requestedSite: 'all', // attempted 'all' is overridden to 'rosewood-london'
+  const hkReport = buildMerchantCenterSalesReport({
+    orders: [hkSplitOrder, globalOrder, priorPeriodOrder],
+    fenceScope: hkFence,
+    requestedSite: 'all', // attempted 'all' is overridden to 'rosewood-hk'
     days: 7,
     qualification: 'paid_only',
     anchorDate: '2026-12-22',
   });
-  assert.equal(londonReport.effectiveScope, 'rosewood-london');
-  assert.equal(londonReport.canFilterSites, false);
-  assert.equal(londonReport.breakdownMode, 'by_product');
-  assert.equal(londonReport.summary.orders, 1);
-  assert.equal(londonReport.summary.salesUsd, 399);
-  assert.equal(londonReport.productRows.length, 4);
-  assert.equal(londonReport.recentOrders[0].deliverySplits, 4);
+  assert.equal(hkReport.effectiveScope, 'rosewood-hk');
+  assert.equal(hkReport.canFilterSites, false);
+  assert.equal(hkReport.breakdownMode, 'by_product');
+  assert.equal(hkReport.summary.orders, 1);
+  assert.equal(hkReport.summary.salesUsd, 399);
+  assert.equal(hkReport.productRows.length, 4);
+  assert.equal(hkReport.recentOrders[0].deliverySplits, 4);
 });
 
 test('Store-fenced order query targets in-store endpoint so Merchant Center Gateway enforces OAuth Store scopes', () => {
   const fencedQuery = buildSalesOrdersQuery({
-    storeKey: 'rosewood-london',
+    storeKey: 'rosewood-hk',
     sinceIso: '2026-10-24T00:00:00.000Z',
     limit: 100,
   });
-  assert.ok(fencedQuery.startsWith('in-store/key=rosewood-london/orders?'));
+  assert.ok(fencedQuery.startsWith('in-store/key=rosewood-hk/orders?'));
   const projectQuery = buildSalesOrdersQuery({
     storeKey: null,
     sinceIso: '2026-10-24T00:00:00.000Z',

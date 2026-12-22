@@ -9,6 +9,90 @@ export const INVENTORY_ADJUSTMENT_REASONS = [
   {value: 'return', label: '退货入库'},
   {value: 'other', label: '其他'},
 ] as const;
+
+const REGIONAL_WMS_CHANNEL_KEYS = new Set(['rw-warehouse-asia', 'rw-warehouse-eu', 'rw-warehouse-us']);
+const isHotelLocalChannelKey = (channelKey: string | undefined) =>
+  Boolean(channelKey && (channelKey.startsWith('rw-hotel-') || channelKey === 'rw-warehouse-hk'));
+
+const HOTEL_STORE_LOCAL_CHANNELS: Record<string, string[]> = {
+  'rosewood-hk': ['rw-hotel-hk', 'rw-warehouse-hk'],
+  'rosewood-london': ['rw-hotel-london'],
+  'rosewood-munich': ['rw-hotel-munich'],
+};
+
+const SIMULATED_WMS_DELTAS: Record<string, number> = {
+  'rw-warehouse-asia': 4,
+  'rw-warehouse-eu': 2,
+  'rw-warehouse-us': 4,
+};
+
+export function computeSimulatedWmsTarget(channelKey: string | undefined, currentOnStock: number): number {
+  const delta = channelKey ? (SIMULATED_WMS_DELTAS[channelKey] ?? 2) : 2;
+  return currentOnStock + delta;
+}
+
+export type InventoryOperatorPolicy = {
+  isGlobalAdmin?: boolean;
+  editableChannelKeys?: string[];
+  lockRegionalToWms?: boolean;
+  roleLabel?: string;
+};
+
+export function resolveInventoryOperatorPolicy(context: {
+  isProjectAdmin?: boolean;
+  dataFences?: Record<string, unknown> | null;
+} = {}): InventoryOperatorPolicy {
+  const storeFences = (context.dataFences as {store?: Record<string, Record<string, {values?: unknown[]} | null> | null>} | null | undefined)?.store;
+  const fencedStores = new Set<string>();
+  if (storeFences && typeof storeFences === 'object') {
+    for (const group of Object.values(storeFences)) {
+      if (!group || typeof group !== 'object') continue;
+      for (const perm of Object.values(group)) {
+        if (!Array.isArray(perm?.values)) continue;
+        for (const raw of perm.values) {
+          if (typeof raw === 'string' && raw.trim()) fencedStores.add(raw.trim());
+        }
+      }
+    }
+  }
+  const hasGlobalFence = fencedStores.has('rosewood-us') || fencedStores.has('rosewood-global');
+  const hotelStoreKeys = [...fencedStores].filter(key => Object.prototype.hasOwnProperty.call(HOTEL_STORE_LOCAL_CHANNELS, key));
+  if (hotelStoreKeys.length > 0 && !hasGlobalFence && !context.isProjectAdmin) {
+    const editableChannelKeys = [...new Set(hotelStoreKeys.flatMap(key => HOTEL_STORE_LOCAL_CHANNELS[key]))];
+    const roleLabel = hotelStoreKeys.length === 1 && hotelStoreKeys[0] === 'rosewood-hk'
+      ? 'HK Property Admin (rosewood-hk)'
+      : `Property Admin (${hotelStoreKeys.join(', ')})`;
+    return {isGlobalAdmin: false, editableChannelKeys, lockRegionalToWms: true, roleLabel};
+  }
+  if (context.isProjectAdmin || hasGlobalFence) {
+    return {isGlobalAdmin: true, lockRegionalToWms: true, roleLabel: 'Global Admin'};
+  }
+  return {};
+}
+
+export function resolveInventoryRowWritePolicy(
+  row: {sku?: string; supplyChannel?: {id?: string; obj?: {key?: string}}},
+  options: {isGlobalAdmin?: boolean; editableChannelKeys?: string[]; lockRegionalToWms?: boolean} = {},
+): {canManualAdjust: boolean; blockReason?: string} {
+  const channelKey = row.supplyChannel?.obj?.key;
+  const sku = String(row.sku || '');
+  if (options.editableChannelKeys && (!channelKey || !options.editableChannelKeys.includes(channelKey))) {
+    return {canManualAdjust: false, blockReason: '只读（非本角色可写库位）'};
+  }
+  if (options.isGlobalAdmin && isHotelLocalChannelKey(channelKey)) {
+    return {canManualAdjust: false, blockReason: '只读（酒店自有库存，Global Admin 仅可查看）'};
+  }
+  if ((options.lockRegionalToWms || sku.startsWith('RW-GLB-')) && channelKey && REGIONAL_WMS_CHANNEL_KEYS.has(channelKey)) {
+    return {canManualAdjust: false, blockReason: '区域仓由 WMS 同步维护'};
+  }
+  if ((sku.startsWith('PROP-') || sku.startsWith('rw-hk-')) && channelKey && REGIONAL_WMS_CHANNEL_KEYS.has(channelKey)) {
+    return {canManualAdjust: false, blockReason: '酒店本地商品禁止写入区域仓'};
+  }
+  if (sku.startsWith('RW-GLB-') && isHotelLocalChannelKey(channelKey)) {
+    return {canManualAdjust: false, blockReason: '全球商品禁止写入酒店自有仓'};
+  }
+  return {canManualAdjust: true};
+}
 export type InventoryAdjustmentReason = typeof INVENTORY_ADJUSTMENT_REASONS[number]['value'];
 export type InventoryAdjustmentInput = {reason: string; note?: string; reference?: string};
 export type InventoryAdjustmentEntry = InventoryResource & {

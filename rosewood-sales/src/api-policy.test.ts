@@ -29,9 +29,9 @@ test('only an exact source Cart UUID and reservation expansion are allowed read-
  assert.throws(()=>validateCommerceRequest(path,{version:1,actions:[]}));
 });
 test('Store-fenced order queries and Store directory lookups are read-only',()=>{
- assert.doesNotThrow(()=>validateCommerceRequest('in-store/key=rosewood-london/orders?limit=100&sort=createdAt%20desc'));
+ assert.doesNotThrow(()=>validateCommerceRequest('in-store/key=rosewood-hk/orders?limit=100&sort=createdAt%20desc'));
  assert.doesNotThrow(()=>validateCommerceRequest('stores?limit=100'));
- assert.throws(()=>validateCommerceRequest('in-store/key=rosewood-london/orders',{version:1,actions:[]}));
+ assert.throws(()=>validateCommerceRequest('in-store/key=rosewood-hk/orders',{version:1,actions:[]}));
  assert.throws(()=>validateCommerceRequest('in-store/key=../orders?limit=10'));
  assert.throws(()=>validateCommerceRequest('stores',{key:'new-store'}));
 });

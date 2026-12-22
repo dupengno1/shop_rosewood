@@ -237,32 +237,32 @@ test('Appendix A delivery orders enforce Home/Digital/Click&Collect sequences, h
  let ops=emptyOmsOperations(o.id);
  assert.equal(deriveCustomerOrderStatus(ops.deliveryOrders),'Order Confirmed');
 
- // Create London 4-DO split order: DO-105 (Asia WMS), DO-106 (London Home), DO-107 (London Click&Collect), DO-108 (Digital)
+ // Create HK 4-DO split order: DO-105 (Asia WMS), DO-106 (HK Home), DO-107 (HK Click&Collect), DO-108 (Digital)
  ops=createDeliveryOrderRecord(o,ops,{id:id(61),code:'DO-105',fulfilmentMethod:'HomeDelivery',fulfilmentActor:'wms',warehouseOrLocation:'rw-warehouse-asia',items:[{lineItemId:id(2),sku:'RW-GLB-CANDLE-001',quantity:1}]},time);
- ops=createDeliveryOrderRecord(o,ops,{id:id(62),code:'DO-106',fulfilmentMethod:'HomeDelivery',fulfilmentActor:'property',fulfilmentStoreKey:'rosewood-london',warehouseOrLocation:'rw-hotel-london',items:[{lineItemId:id(2),sku:'PROP-LON-COCKTAIL-006',quantity:1}]},time);
- ops=createDeliveryOrderRecord(o,ops,{id:id(63),code:'DO-107',fulfilmentMethod:'ClickAndCollect',fulfilmentActor:'property',fulfilmentStoreKey:'rosewood-london',warehouseOrLocation:'rw-hotel-london',items:[{lineItemId:id(2),sku:'PROP-LON-CAKE-007',quantity:1}]},time);
+ ops=createDeliveryOrderRecord(o,ops,{id:id(62),code:'DO-106',fulfilmentMethod:'HomeDelivery',fulfilmentActor:'property',fulfilmentStoreKey:'rosewood-hk',warehouseOrLocation:'rw-hotel-hk',items:[{lineItemId:id(2),sku:'PROP-HK-COCKTAIL-006',quantity:1}]},time);
+ ops=createDeliveryOrderRecord(o,ops,{id:id(63),code:'DO-107',fulfilmentMethod:'ClickAndCollect',fulfilmentActor:'property',fulfilmentStoreKey:'rosewood-hk',warehouseOrLocation:'rw-hotel-hk',items:[{lineItemId:id(2),sku:'PROP-HK-CAKE-007',quantity:1}]},time);
  ops=createDeliveryOrderRecord(o,ops,{id:id(64),code:'DO-108',fulfilmentMethod:'DigitalDelivery',fulfilmentActor:'digital',warehouseOrLocation:'givex-braze',items:[{lineItemId:id(2),sku:'RW-GLB-EGIFT-004',quantity:1}]},time);
  assert.equal(deriveCustomerOrderStatus(ops.deliveryOrders),'Processing');
 
- // London Property Admin bulk-acknowledges DO-106 and DO-107 together
- ops=bulkUpdatePropertyDeliveryOrders(o,ops,{role:'property_admin',storeKey:'rosewood-london',operatorId:'lon-staff'},[
+ // HK Property Admin bulk-acknowledges DO-106 and DO-107 together
+ ops=bulkUpdatePropertyDeliveryOrders(o,ops,{role:'property_admin',storeKey:'rosewood-hk',operatorId:'hk-staff'},[
   {code:'DO-106',status:'Acknowledged'},
   {code:'DO-107',status:'Acknowledged'},
  ],time);
  assert.equal(ops.deliveryOrders?.find(d=>d.code==='DO-106')?.status,'Acknowledged');
  assert.equal(ops.deliveryOrders?.find(d=>d.code==='DO-107')?.status,'Acknowledged');
 
- // London staff blocked from updating regional WMS DO-105; Munich staff blocked from updating London's DO-106
- assert.throws(()=>bulkUpdatePropertyDeliveryOrders(o,ops,{role:'property_admin',storeKey:'rosewood-london',operatorId:'lon-staff'},[{code:'DO-105',status:'Acknowledged'}],time),/fulfilled by WMS/);
+ // HK staff blocked from updating regional WMS DO-105; Munich staff blocked from updating HK's DO-106
+ assert.throws(()=>bulkUpdatePropertyDeliveryOrders(o,ops,{role:'property_admin',storeKey:'rosewood-hk',operatorId:'hk-staff'},[{code:'DO-105',status:'Acknowledged'}],time),/fulfilled by WMS/);
  assert.throws(()=>bulkUpdatePropertyDeliveryOrders(o,ops,{role:'property_admin',storeKey:'rosewood-munich',operatorId:'muc-staff'},[{code:'DO-106',status:'Preparing Shipment'}],time),/only update delivery orders fulfilled by their own hotel/);
 
  // Property Home Delivery requires carrier tracking number before Shipped
- assert.throws(()=>bulkUpdatePropertyDeliveryOrders(o,ops,{role:'property_admin',storeKey:'rosewood-london',operatorId:'lon-staff'},[{code:'DO-106',status:'Shipped'}],time),/tracking number/);
+ assert.throws(()=>bulkUpdatePropertyDeliveryOrders(o,ops,{role:'property_admin',storeKey:'rosewood-hk',operatorId:'hk-staff'},[{code:'DO-106',status:'Shipped'}],time),/tracking number/);
 
- // Complete DO-105 (WMS), DO-106 (London Home), DO-108 (Digital + Resend), while DO-107 (Cake) awaits collection -> Partially Fulfilled
+ // Complete DO-105 (WMS), DO-106 (HK Home), DO-108 (Digital + Resend), while DO-107 (Cake) awaits collection -> Partially Fulfilled
  ops=advanceExternalDeliveryOrder(o,ops,{code:'DO-105',sourceSystem:'WMS',status:'Goods Receipted',trackingNumber:'WMS-ASIA-105'},time);
- ops=bulkUpdatePropertyDeliveryOrders(o,ops,{role:'property_admin',storeKey:'rosewood-london',operatorId:'lon-staff'},[
-  {code:'DO-106',status:'Goods Receipted',trackingNumber:'LON-CARRIER-106'},
+ ops=bulkUpdatePropertyDeliveryOrders(o,ops,{role:'property_admin',storeKey:'rosewood-hk',operatorId:'hk-staff'},[
+  {code:'DO-106',status:'Goods Receipted',trackingNumber:'HK-CARRIER-106'},
   {code:'DO-107',status:'Ready for Collection'},
  ],time);
  ops=advanceExternalDeliveryOrder(o,ops,{code:'DO-108',sourceSystem:'Braze',status:'Email Delivered'},time);
@@ -271,6 +271,42 @@ test('Appendix A delivery orders enforce Home/Digital/Click&Collect sequences, h
  assert.equal(deriveCustomerOrderStatus(ops.deliveryOrders),'Partially Fulfilled');
 
  // Confirming cake collection transitions Customer Order to Order Completed
- ops=bulkUpdatePropertyDeliveryOrders(o,ops,{role:'property_admin',storeKey:'rosewood-london',operatorId:'lon-staff'},[{code:'DO-107',status:'Goods Collected'}],time);
+ ops=bulkUpdatePropertyDeliveryOrders(o,ops,{role:'property_admin',storeKey:'rosewood-hk',operatorId:'hk-staff'},[{code:'DO-107',status:'Goods Collected'}],time);
  assert.equal(deriveCustomerOrderStatus(ops.deliveryOrders),'Order Completed');
+});
+
+test('Req 011 MC session RBAC: resolveOmsDeliveryOperatorActor binds Store dataFences and fails closed without inferring first.fulfilmentStoreKey',async()=>{
+ const {resolveOmsDeliveryOperatorActor,canActorManagePropertyDeliveryOrder,createDeliveryOrderRecord,bulkUpdatePropertyDeliveryOrders}=await import('./oms-domain');
+ const o=order();
+
+ // 1. Unauthenticated or unfenced non-admin fails closed (null)
+ assert.equal(resolveOmsDeliveryOperatorActor({operatorId:'',isProjectAdmin:true}),null);
+ assert.equal(resolveOmsDeliveryOperatorActor({operatorId:'staff-no-fence',isProjectAdmin:false,dataFences:null}),null);
+ assert.equal(resolveOmsDeliveryOperatorActor({operatorId:'staff-empty-fence',isProjectAdmin:false,dataFences:{store:{orders:{canManageOrders:{values:['rosewood-b2b']}}}}}),null);
+
+ // 2. Store-fenced HK staff resolves strictly to rosewood-hk property_admin
+ const hkActor=resolveOmsDeliveryOperatorActor({
+  operatorId:'emp-hk-mc',
+  isProjectAdmin:false,
+  dataFences:{store:{orders:{canManageOrders:{values:['rosewood-hk']}}}},
+ });
+ assert.deepEqual(hkActor,{role:'property_admin',allowedStoreKeys:['rosewood-hk'],storeKey:'rosewood-hk',operatorId:'emp-hk-mc'});
+
+ // 3. Project Admin resolves to global_admin
+ const globalActor=resolveOmsDeliveryOperatorActor({operatorId:'emp-global-mc',isProjectAdmin:true,dataFences:null});
+ assert.deepEqual(globalActor,{role:'global_admin',operatorId:'emp-global-mc'});
+
+ // 4. HK actor can manage HK property DOs, NEVER Munich property DOs or Regional WMS DOs
+ let ops=emptyOmsOperations(o.id);
+ ops=createDeliveryOrderRecord(o,ops,{id:id(71),code:'DO-201',fulfilmentMethod:'HomeDelivery',fulfilmentActor:'wms',warehouseOrLocation:'rw-warehouse-asia',items:[{lineItemId:id(2),sku:'RW-GLB-CANDLE-001',quantity:1}]},time);
+ ops=createDeliveryOrderRecord(o,ops,{id:id(72),code:'DO-202',fulfilmentMethod:'ClickAndCollect',fulfilmentActor:'property',fulfilmentStoreKey:'rosewood-hk',warehouseOrLocation:'rw-hotel-hk',items:[{lineItemId:id(2),sku:'PROP-HK-CAKE-007',quantity:1}]},time);
+ ops=createDeliveryOrderRecord(o,ops,{id:id(73),code:'DO-203',fulfilmentMethod:'ClickAndCollect',fulfilmentActor:'property',fulfilmentStoreKey:'rosewood-munich',warehouseOrLocation:'rw-hotel-munich',items:[{lineItemId:id(2),sku:'PROP-MUC-MERCH-001',quantity:1}]},time);
+
+ assert.equal(canActorManagePropertyDeliveryOrder(hkActor,ops.deliveryOrders![0]),false);
+ assert.equal(canActorManagePropertyDeliveryOrder(hkActor,ops.deliveryOrders![1]),true);
+ assert.equal(canActorManagePropertyDeliveryOrder(hkActor,ops.deliveryOrders![2]),false);
+ assert.equal(canActorManagePropertyDeliveryOrder(null,ops.deliveryOrders![1]),false);
+
+ assert.throws(()=>bulkUpdatePropertyDeliveryOrders(o,ops,hkActor!,[{code:'DO-203',status:'Acknowledged'}],time),/only update delivery orders fulfilled by their own hotel/);
+ assert.throws(()=>bulkUpdatePropertyDeliveryOrders(o,ops,{role:'property_admin',operatorId:'no-store'},[{code:'DO-202',status:'Acknowledged'}],time),/no authorized hotel Store/);
 });

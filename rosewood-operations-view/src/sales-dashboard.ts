@@ -53,19 +53,17 @@ export const UNASSIGNED_STORE_KEY = '__unassigned__';
 
 const KNOWN_SITE_LABELS: Record<string, string> = {
   'rosewood-global': 'Global B2C',
-  'rosewood-london': 'Rosewood London',
+  'rosewood-hk': 'Rosewood Hong Kong',
   'rosewood-munich': 'Rosewood Munich',
   'rosewood-us': 'Rosewood US',
-  'rosewood-hk': 'Rosewood Hong Kong',
   [UNASSIGNED_STORE_KEY]: 'Direct Project Orders (No Store)',
 };
 
 const SITE_ORDER_PRIORITY: Record<string, number> = {
   'rosewood-global': 1,
-  'rosewood-london': 2,
+  'rosewood-hk': 2,
   'rosewood-munich': 3,
   'rosewood-us': 4,
-  'rosewood-hk': 5,
   [UNASSIGNED_STORE_KEY]: 99,
 };
 
@@ -341,7 +339,7 @@ export function buildMerchantCenterSalesReport({
   // Enforce Store fence (5-001 & 5-002).
   const allowedSet = fenceScope.fenced ? new Set(fenceScope.allowedStoreKeys || []) : null;
   const discoveredStoreKeys = new Set<string>();
-  for (const key of ['rosewood-global', 'rosewood-london', 'rosewood-munich']) {
+  for (const key of ['rosewood-global', 'rosewood-hk', 'rosewood-munich']) {
     if (!allowedSet || allowedSet.has(key)) discoveredStoreKeys.add(key);
   }
   for (const key of storeDirectory.keys()) {
@@ -488,7 +486,7 @@ export function buildMerchantCenterSalesReport({
 
   const totalAllSitesCurrentCent = [...siteAgg.values()].reduce((s, r) => s + r.salesCent, 0);
   const siteRows: SiteSalesRow[] = [...siteAgg.entries()]
-    .filter(([sk, r]) => r.orders > 0 || r.prevOrders > 0 || ['rosewood-global', 'rosewood-london', 'rosewood-munich'].includes(sk))
+    .filter(([sk, r]) => r.orders > 0 || r.prevOrders > 0 || ['rosewood-global', 'rosewood-hk', 'rosewood-munich'].includes(sk))
     .map(([sk, r]) => ({
       storeKey: sk,
       label: resolveSiteLabel(sk, storeDirectory),

@@ -7,6 +7,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createManagementService,DEVELOPMENT_PROJECT,validateGrants,type Grant,type Session} from '../server/management';
 import {DevelopmentAudit,digest,type AuditIo} from '../server/audit';
+import {resolveInventoryRowWritePolicy} from './inventory-adjustment';
 
 const permissions=['canViewRosewoodHotelManagement','canManageRosewoodHotelManagementPriceEditing','canManageRosewoodHotelManagementInventory','canManageRosewoodHotelManagementPublishing'];
 const editor:Session={userId:'editor',projectKey:DEVELOPMENT_PROJECT,userPermissions:permissions};
@@ -213,37 +214,37 @@ test('local HTTP entry rejects unsigned and spoofed Gateway requests without cre
 test('Demo 1.2 Steps 3, 6 & 7: Property curated global assortment opt-in, 1-click WMS 3-warehouse refresh, and Global Admin read-only local stock',async t=>{
   const directory=mkdtempSync(join(tmpdir(),'rw-demo12-')),path=join(directory,'audit.ndjson'),audit=new DevelopmentAudit(path);
   t.after(()=>{audit.close();rmSync(directory,{recursive:true,force:true});});
-  const selection:any={id:'sel-lon-curated',version:3,actionsApplied:[] as any[]};
+  const selection:any={id:'sel-hk-curated',version:3,actionsApplied:[] as any[]};
   const warehouses:Record<string,any>={
     'inv-asia':{id:'inv-asia',version:1,sku:'RW-GLB-CANDLE-001',supplyChannel:{id:'ch-asia'},quantityOnStock:8,availableQuantity:8},
     'inv-eu':{id:'inv-eu',version:1,sku:'RW-GLB-CANDLE-001',supplyChannel:{id:'ch-eu'},quantityOnStock:14,availableQuantity:14},
     'inv-us':{id:'inv-us',version:1,sku:'RW-GLB-CANDLE-001',supplyChannel:{id:'ch-us'},quantityOnStock:20,availableQuantity:20},
-    'inv-lon':{id:'inv-lon',version:2,sku:'PROP-LON-COCKTAIL-006',supplyChannel:{id:'ch-hotel-lon'},quantityOnStock:18,availableQuantity:18},
+    'inv-hk':{id:'inv-hk',version:2,sku:'PROP-HK-COCKTAIL-006',supplyChannel:{id:'ch-hotel-hk'},quantityOnStock:18,availableQuantity:18},
   };
-  const londonStore={key:'rosewood-london',version:1,supplyChannels:[{id:'ch-asia'},{id:'ch-eu'},{id:'ch-us'},{id:'ch-hotel-lon'}],distributionChannels:[{id:'dist-lon'}],productSelections:[{active:true,productSelection:{id:'sel-lon-curated'}}]};
+  const hkStore={key:'rosewood-hk',version:1,supplyChannels:[{id:'ch-asia'},{id:'ch-eu'},{id:'ch-us'},{id:'ch-hotel-hk'}],distributionChannels:[{id:'dist-hk'}],productSelections:[{active:true,productSelection:{id:'sel-hk-curated'}}]};
   const api:any=async(reqPath:string,payload?:any)=>{
     if(payload){
-      if(reqPath==='product-selections/sel-lon-curated'){selection.version++;selection.actionsApplied.push(...payload.actions);return structuredClone(selection);}
+      if(reqPath==='product-selections/sel-hk-curated'){selection.version++;selection.actionsApplied.push(...payload.actions);return structuredClone(selection);}
       if(reqPath.startsWith('inventory/')){const id=reqPath.split('/')[1];warehouses[id].version++;warehouses[id].quantityOnStock=payload.actions[0].quantity;return structuredClone(warehouses[id]);}
     }
-    if(reqPath==='stores/key=rosewood-london')return structuredClone(londonStore);
-    if(reqPath==='product-selections/sel-lon-curated')return structuredClone(selection);
+    if(reqPath==='stores/key=rosewood-hk')return structuredClone(hkStore);
+    if(reqPath==='product-selections/sel-hk-curated')return structuredClone(selection);
     if(reqPath.startsWith('inventory/'))return structuredClone(warehouses[reqPath.split('/')[1]]);
     if(reqPath.startsWith('products?'))return {results:[{id:'prod-cocktail'}]};
-    if(reqPath.startsWith('in-store/'))return {id:'prod-cocktail',version:1,masterVariant:{id:1,sku:'PROP-LON-COCKTAIL-006'},variants:[]};
-    if(reqPath.startsWith('stores?'))return {results:[structuredClone(londonStore)],total:1};
+    if(reqPath.startsWith('in-store/'))return {id:'prod-cocktail',version:1,masterVariant:{id:1,sku:'PROP-HK-COCKTAIL-006'},variants:[]};
+    if(reqPath.startsWith('stores?'))return {results:[structuredClone(hkStore)],total:1};
     throw Error('Unexpected path '+reqPath);
   };
   const grants:Grant[]=[
-    {userId:'london-admin',stores:['rosewood-london'],visibleSupplyChannels:['ch-asia','ch-eu','ch-us','ch-hotel-lon'],editableSupplyChannels:['ch-hotel-lon'],sellableSupplyChannels:['ch-hotel-lon'],distributionChannels:['dist-lon'],priceScopes:[],actions:['read','inventory-adjust','assortment-select','wms-refresh'],curatedGlobalSelectionId:'sel-lon-curated'},
-    {userId:'global-admin',stores:['rosewood-london'],visibleSupplyChannels:['ch-asia','ch-eu','ch-us','ch-hotel-lon'],editableSupplyChannels:['ch-hotel-lon'],sellableSupplyChannels:[],distributionChannels:['dist-lon'],priceScopes:[],actions:['read','inventory-adjust','wms-refresh'],centralInventoryManager:true,globalAdminReadOnlyLocalChannels:['ch-hotel-lon']},
+    {userId:'hk-admin',stores:['rosewood-hk'],visibleSupplyChannels:['ch-asia','ch-eu','ch-us','ch-hotel-hk'],editableSupplyChannels:['ch-hotel-hk'],sellableSupplyChannels:['ch-hotel-hk'],distributionChannels:['dist-hk'],priceScopes:[],actions:['read','inventory-adjust','assortment-select','wms-refresh'],curatedGlobalSelectionId:'sel-hk-curated'},
+    {userId:'global-admin',stores:['rosewood-hk'],visibleSupplyChannels:['ch-asia','ch-eu','ch-us','ch-hotel-hk'],editableSupplyChannels:['ch-hotel-hk'],sellableSupplyChannels:[],distributionChannels:['dist-hk'],priceScopes:[],actions:['read','inventory-adjust','wms-refresh'],centralInventoryManager:true,globalAdminReadOnlyLocalChannels:['ch-hotel-hk']},
   ];
   const service=createManagementService({api,audit,grants});
-  const lonSession:Session={...editor,userId:'london-admin'};
+  const hkSession:Session={...editor,userId:'hk-admin'};
   const glbSession:Session={...editor,userId:'global-admin'};
 
-  // Step 3: London Admin opts in global Signature Candle without copying product
-  const selRes=await service(lonSession,'POST','/v1/stores/rosewood-london/assortment/prod-candle',{skus:['RW-GLB-CANDLE-001'],selected:true,reason:'List candle on London storefront'});
+  // Step 3: HK Admin opts in global Signature Candle without copying product
+  const selRes=await service(hkSession,'POST','/v1/stores/rosewood-hk/assortment/prod-candle',{skus:['RW-GLB-CANDLE-001'],selected:true,reason:'List candle on HK storefront'});
   assert.equal(selRes.selectionVersion,4);
   assert.equal(selection.actionsApplied[0].action,'addProduct');
 
@@ -259,9 +260,162 @@ test('Demo 1.2 Steps 3, 6 & 7: Property curated global assortment opt-in, 1-clic
   assert.equal(wmsRes.comparisons.length,3);
   assert.deepEqual([warehouses['inv-asia'].quantityOnStock,warehouses['inv-eu'].quantityOnStock,warehouses['inv-us'].quantityOnStock],[12,16,24]);
 
-  // Step 7: Global Admin sees London local cocktail stock as editable=false and write is denied (403)
-  const glbLocalRead=await service(glbSession,'GET','/v1/stores/rosewood-london/inventory/inv-lon');
+  // Step 7: Global Admin sees HK local cocktail stock as editable=false and write is denied (403)
+  const glbLocalRead=await service(glbSession,'GET','/v1/stores/rosewood-hk/inventory/inv-hk');
   assert.equal(glbLocalRead.quantityOnStock,18);
   assert.equal(glbLocalRead.editable,false);
-  await assert.rejects(service(glbSession,'POST','/v1/stores/rosewood-london/inventory/inv-lon/adjust',{version:2,quantity:25,reason:'count',note:'',reference:''}),/denied/);
+  await assert.rejects(service(glbSession,'POST','/v1/stores/rosewood-hk/inventory/inv-hk/adjust',{version:2,quantity:25,reason:'count',note:'',reference:''}),/denied/);
+});
+
+test('Decoupled 002/003/004/005: HK Property Admin has read-only access to global products, rejects cross-store shared selection mutations, and enforces PROP-HK-* prefix on new local products',async t=>{
+  const directory=mkdtempSync(join(tmpdir(),'rw-hk-decoupled-')),path=join(directory,'audit.ndjson'),audit=new DevelopmentAudit(path);
+  t.after(()=>{audit.close();rmSync(directory,{recursive:true,force:true});});
+  const hkStore:any={key:'rosewood-hk',version:2,countries:[{code:'HK'}],supplyChannels:[{id:'ch-hotel-hk'}],distributionChannels:[{id:'dist-hk'}],productSelections:[{active:true,productSelection:{id:'sel-hk-curated'}},{active:true,productSelection:{id:'sel-hk-local'}}]};
+  const usStore:any={key:'rosewood-us',version:1,countries:[{code:'US'}],supplyChannels:[{id:'ch-us'}],distributionChannels:[{id:'dist-global'}],productSelections:[{active:true,productSelection:{id:'sel-us-global'}}]};
+  const selections:Record<string,any>={
+    'sel-hk-curated':{id:'sel-hk-curated',version:1,actionsApplied:[] as any[]},
+    'sel-hk-local':{id:'sel-hk-local',version:1,actionsApplied:[] as any[]},
+  };
+  const globalCandle:any={
+    id:'prod-global-candle',key:'rw-global-candle',version:3,priceMode:'Embedded',
+    masterData:{
+      published:true,hasStagedChanges:false,
+      current:{name:{en:'Signature Candle'},masterVariant:{id:1,sku:'rw-046524',attributes:[{name:'productOrigin',value:{key:'global',label:'Global'}},{name:'eligibleFulfilmentMethods',value:[{key:'HomeDelivery'}]}],prices:[{id:'p-hkd',value:{type:'centPrecision',currencyCode:'HKD',fractionDigits:2,centAmount:78000},channel:{id:'dist-hk'}}]},variants:[]},
+      staged:{name:{en:'Signature Candle'},masterVariant:{id:1,sku:'rw-046524',attributes:[{name:'productOrigin',value:{key:'global',label:'Global'}},{name:'eligibleFulfilmentMethods',value:[{key:'HomeDelivery'}]}],prices:[{id:'p-hkd',value:{type:'centPrecision',currencyCode:'HKD',fractionDigits:2,centAmount:78000},channel:{id:'dist-hk'}}]},variants:[]},
+    },
+  };
+  const createdProducts:any[]=[];
+  const createdInventories:any[]=[];
+  const api:any=async(reqPath:string,payload?:any)=>{
+    if(payload){
+      if(reqPath==='products'){
+        const created={id:`prod-local-${createdProducts.length+1}`,key:payload.key,version:1,draft:structuredClone(payload)};
+        createdProducts.push(created);
+        return created;
+      }
+      if(reqPath==='inventory'){
+        const inv={id:`inv-local-${createdInventories.length+1}`,version:1,...structuredClone(payload)};
+        createdInventories.push(inv);
+        return inv;
+      }
+      if(reqPath.startsWith('product-selections/')){
+        const id=reqPath.split('/')[1];
+        selections[id].version++;
+        selections[id].actionsApplied.push(...payload.actions);
+        return structuredClone(selections[id]);
+      }
+      throw Error('Unexpected mutation '+reqPath);
+    }
+    if(reqPath==='stores/key=rosewood-hk')return structuredClone(hkStore);
+    if(reqPath.startsWith('stores?'))return {results:[structuredClone(hkStore),structuredClone(usStore)],total:2};
+    if(reqPath.startsWith('product-selections/'))return structuredClone(selections[reqPath.split('/')[1]]);
+    if(reqPath==='products/prod-global-candle')return structuredClone(globalCandle);
+    if(reqPath.startsWith('in-store/key=rosewood-hk/product-projections/prod-global-candle'))return {id:globalCandle.id,key:globalCandle.key,version:globalCandle.version,...structuredClone(globalCandle.masterData.staged)};
+    throw Error('Unexpected read '+reqPath);
+  };
+  const grants:Grant[]=[{
+    userId:'hk-property-admin',
+    stores:['rosewood-hk'],
+    visibleSupplyChannels:['ch-hotel-hk'],
+    editableSupplyChannels:['ch-hotel-hk'],
+    sellableSupplyChannels:['ch-hotel-hk'],
+    distributionChannels:['dist-hk'],
+    priceScopes:[{channel:'dist-hk',currency:'HKD',country:null,customerGroup:null,validFrom:null,validUntil:null}],
+    actions:['read','price-edit','assortment-select','local-product-manage','inventory-adjust'],
+    curatedGlobalSelectionId:'sel-hk-curated',
+    localProductSelectionId:'sel-hk-local',
+    newLocalSkuPrefix:'PROP-HK-',
+    allowedLocalSkuPrefixes:['PROP-HK-','rw-hk-'],
+  }];
+  const service=createManagementService({api,audit,grants});
+  const hkSession:Session={
+    userId:'hk-property-admin',
+    projectKey:DEVELOPMENT_PROJECT,
+    userPermissions:[
+      'canViewRosewoodHotelManagement',
+      'canManageRosewoodHotelManagementPriceEditing',
+      'canManageRosewoodHotelManagementAssortment',
+      'canManageRosewoodHotelManagementLocalCatalog',
+      'canManageRosewoodHotelManagementInventory',
+    ],
+  };
+
+  // 003: HK Property Admin reads Global Product with readOnly=true and gets 403 when attempting to edit its price
+  const view=await service(hkSession,'GET','/v1/stores/rosewood-hk/products/prod-global-candle');
+  assert.equal(view.productOrigin,'global');
+  assert.equal(view.readOnly,true);
+  await assert.rejects(
+    service(hkSession,'POST','/v1/stores/rosewood-hk/products/prod-global-candle/price',{version:3,variantId:1,priceId:'p-hkd',amount:'600.00',reason:'Attempted override'}),
+    /denied/
+  );
+
+  // 004: HK Property Admin toggles Global Product into isolated rosewood-hk-curated selection; rejected if selection is shared with US
+  const curatedRes=await service(hkSession,'POST','/v1/stores/rosewood-hk/assortment/prod-global-candle',{skus:['rw-046524'],selected:true,reason:'Curate candle for HK'});
+  assert.equal(curatedRes.selectionVersion,2);
+  usStore.productSelections.push({active:true,productSelection:{id:'sel-hk-curated'}});
+  await assert.rejects(
+    service(hkSession,'POST','/v1/stores/rosewood-hk/assortment/prod-global-candle',{skus:['rw-046524'],selected:false,reason:'Mutate coupled selection'}),
+    /denied/
+  );
+  usStore.productSelections.pop();
+
+  // 002 & 005: Creating a local HK product rejects non-PROP-HK-* SKU and succeeds with PROP-HK-* while auto-assigning ONLY to sel-hk-local
+  const baseLocalDraft={
+    key:'rw-hk-bottled-negroni',
+    sku:'WRONG-PREFIX-001',
+    name:{en:'HK Bottled Negroni'},
+    description:{en:'Crafted at DarkSide bar, Rosewood Hong Kong.'},
+    slug:{en:'hk-bottled-negroni'},
+    currency:'HKD',
+    centAmount:48000,
+    distributionChannelId:'dist-hk',
+    eligibleFulfilmentMethods:['HomeDelivery','ClickAndCollect'],
+    publish:true,
+    reason:'Launch HK exclusive bottled cocktail',
+  };
+  await assert.rejects(service(hkSession,'POST','/v1/stores/rosewood-hk/local-products',baseLocalDraft),/PROP-HK-/);
+  const created=await service(hkSession,'POST','/v1/stores/rosewood-hk/local-products',{
+    ...baseLocalDraft,
+    sku:'PROP-HK-NEGRONI-001',
+    country:'HK',
+    imageUrl:'https://static.techsembly.com/txRZpikuCwB2qrtb3WoCKQGb',
+    initialStockQuantity:18,
+    supplyChannelId:'ch-hotel-hk',
+  });
+  assert.equal(created.sku,'PROP-HK-NEGRONI-001');
+  assert.equal(created.inventoryId,'inv-local-1');
+  assert.equal(created.initialStockQuantity,18);
+  assert.equal(createdProducts.length,1);
+  assert.equal(createdInventories.length,1);
+  assert.deepEqual(createdInventories[0].supplyChannel,{typeId:'channel',id:'ch-hotel-hk'});
+  assert.equal(createdInventories[0].quantityOnStock,18);
+  assert.deepEqual(createdProducts[0].draft.masterVariant.attributes,[
+    {name:'productOrigin',value:'property'},
+    {name:'ownerStoreKey',value:'rosewood-hk'},
+    {name:'eligibleFulfilmentMethods',value:['HomeDelivery','ClickAndCollect']},
+    {name:'imageUrl',value:'https://static.techsembly.com/txRZpikuCwB2qrtb3WoCKQGb'},
+  ]);
+  assert.equal(createdProducts[0].draft.masterVariant.images[0].url,'https://static.techsembly.com/txRZpikuCwB2qrtb3WoCKQGb');
+  assert.equal(createdProducts[0].draft.masterVariant.prices[0].country,'HK');
+  assert.equal(selections['sel-hk-local'].actionsApplied.length,1);
+  assert.deepEqual(selections['sel-hk-local'].actionsApplied[0].variantSelection,{type:'includeOnly',skus:['PROP-HK-NEGRONI-001']});
+
+  // Attempting to seed opening stock into an unauthorized/regional channel fails fast before creating another product
+  await assert.rejects(
+    service(hkSession,'POST','/v1/stores/rosewood-hk/local-products',{
+      ...baseLocalDraft,
+      key:'rw-hk-illegal-channel',
+      sku:'PROP-HK-NEGRONI-002',
+      initialStockQuantity:10,
+      supplyChannelId:'ch-asia',
+    }),
+    /denied/
+  );
+  assert.equal(createdProducts.length,1);
+
+  // 009 & 010 UI write policy: Global Admin is read-only on hotel stock; regional WMS stock is locked to WMS sync
+  assert.equal(resolveInventoryRowWritePolicy({sku:'PROP-HK-NEGRONI-001',supplyChannel:{obj:{key:'rw-hotel-hk'}}},{isGlobalAdmin:true}).canManualAdjust,false);
+  assert.equal(resolveInventoryRowWritePolicy({sku:'RW-GLB-CANDLE-001',supplyChannel:{obj:{key:'rw-warehouse-asia'}}},{lockRegionalToWms:true}).canManualAdjust,false);
+  assert.equal(resolveInventoryRowWritePolicy({sku:'PROP-HK-NEGRONI-001',supplyChannel:{obj:{key:'rw-warehouse-asia'}}}).canManualAdjust,false);
+  assert.equal(resolveInventoryRowWritePolicy({sku:'PROP-HK-NEGRONI-001',supplyChannel:{obj:{key:'rw-hotel-hk'}}},{editableChannelKeys:['rw-hotel-hk']}).canManualAdjust,true);
 });

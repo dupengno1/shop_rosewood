@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  INVENTORY_ADJUSTMENT_TYPE_ID, buildInventoryAdjustment, inventoryAdjustmentBlock,
-  latestInventoryAdjustment, previewInventoryAdjustment, type InventoryAdjustmentEntry,
+  INVENTORY_ADJUSTMENT_TYPE_ID, buildInventoryAdjustment, computeSimulatedWmsTarget, inventoryAdjustmentBlock,
+  latestInventoryAdjustment, previewInventoryAdjustment, resolveInventoryOperatorPolicy, resolveInventoryRowWritePolicy,
+  type InventoryAdjustmentEntry,
 } from './inventory-adjustment';
 
 const at = new Date('2026-11-05T05:00:00.000Z');
@@ -108,4 +109,41 @@ test('latest adjustment reads only this Custom Type and does not fabricate a led
   assert.deepEqual(latestInventoryAdjustment(row), {reason: '退货入库', at: at.toISOString(), before: 9, after: 10, note: '', reference: 'RMA-1'});
   assert.equal(latestInventoryAdjustment(entry({type: {id: otherType}, fields: row.custom!.fields})), undefined);
   assert.equal(latestInventoryAdjustment(entry()), undefined);
+});
+
+test('operator policy derives HK Property Admin vs Global Admin per-channel write locks and simulated WMS deltas from MC context', () => {
+  const hkPolicy = resolveInventoryOperatorPolicy({
+    isProjectAdmin: false,
+    dataFences: {
+      store: {
+        productSelections: {
+          canManageProductSelections: {values: ['rosewood-hk']},
+        },
+      },
+    },
+  });
+  assert.equal(hkPolicy.isGlobalAdmin, false);
+  assert.deepEqual(hkPolicy.editableChannelKeys, ['rw-hotel-hk', 'rw-warehouse-hk']);
+  assert.equal(hkPolicy.lockRegionalToWms, true);
+  assert.equal(hkPolicy.roleLabel, 'HK Property Admin (rosewood-hk)');
+
+  // HK Admin can adjust rw-hotel-hk, but cannot manually adjust Asia WMS or Munich hotel stock
+  assert.equal(resolveInventoryRowWritePolicy({sku: 'PROP-HK-COCKTAIL-006', supplyChannel: {obj: {key: 'rw-hotel-hk'}}}, hkPolicy).canManualAdjust, true);
+  assert.equal(resolveInventoryRowWritePolicy({sku: 'RW-GLB-CANDLE-001', supplyChannel: {obj: {key: 'rw-warehouse-asia'}}}, hkPolicy).canManualAdjust, false);
+  assert.equal(resolveInventoryRowWritePolicy({sku: 'PROP-MUC-MERCH-001', supplyChannel: {obj: {key: 'rw-hotel-munich'}}}, hkPolicy).canManualAdjust, false);
+
+  const globalPolicy = resolveInventoryOperatorPolicy({isProjectAdmin: true, dataFences: null});
+  assert.equal(globalPolicy.isGlobalAdmin, true);
+  assert.equal(globalPolicy.lockRegionalToWms, true);
+  assert.equal(globalPolicy.roleLabel, 'Global Admin');
+
+  // Step 7: Global Admin sees HK local cocktail stock as strictly read-only
+  const globalOnHk = resolveInventoryRowWritePolicy({sku: 'PROP-HK-COCKTAIL-006', supplyChannel: {obj: {key: 'rw-hotel-hk'}}}, globalPolicy);
+  assert.equal(globalOnHk.canManualAdjust, false);
+  assert.match(globalOnHk.blockReason!, /Global Admin 仅可查看/);
+
+  // Step 6: Deterministic simulated WMS targets match target topology deltas (8->12, 14->16, 20->24)
+  assert.equal(computeSimulatedWmsTarget('rw-warehouse-asia', 8), 12);
+  assert.equal(computeSimulatedWmsTarget('rw-warehouse-eu', 14), 16);
+  assert.equal(computeSimulatedWmsTarget('rw-warehouse-us', 20), 24);
 });

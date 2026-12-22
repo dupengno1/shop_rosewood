@@ -33,7 +33,8 @@ function load(file:string,source?:string,api:unknown=()=>{throw new Error('Rende
  const module={exports:{} as Record<string,React.ComponentType<any>>};
  const requireDependency=(name:string)=>name==='./api'
   ? {useCommerceApi:()=>api}
-  :name==='@commercetools-frontend/application-shell-connectors'?{useApplicationContext:(select:(value:unknown)=>unknown)=>select(context)}:requireFromSource(name);
+  :name==='./hotel-management-api'?{useHotelManagementApi:()=>api}
+  :name==='@commercetools-frontend/application-shell-connectors'?{useApplicationContext:(select:(value:unknown)=>unknown)=>select(context),useCustomViewContext:(select:(value:unknown)=>unknown)=>select(context)}:requireFromSource(name);
  // No global React is supplied: a missing component import must fail.
  const run=new Script(`(function(require,module,exports){${output}\n})`,{filename:file}).runInNewContext({console,process,setInterval,clearInterval,crypto:globalThis.crypto,window:globalThis.window});
  run(requireDependency,module,module.exports);
@@ -233,5 +234,63 @@ test('production pricing enforces permissions, review, version checks and ambigu
   await click('Refresh prices / Verify result');await click('Edit amount');await fill('19.99');await click('Review price change');await click('Confirm staged price');assert.equal(posts,1);assert.match(text(),/Price saved to staged product data/);assert.equal(live.masterData.current.masterVariant.prices![0].value!.centAmount,1234);
   await click('Edit amount');await fill('20.99');await click('Review price change');loseResponse=true;await click('Confirm staged price');assert.equal(posts,2);assert.match(text(),/no automatic retry/);assert.equal(button('Review price change').disabled,true);
   await click('Refresh prices / Verify result');assert.equal(posts,2);assert.match(text(),/20.99/);assert.equal(live.masterData.current.masterVariant.prices![0].value!.centAmount,1234);
+ }finally{await React.act(async()=>{root.unmount();});dom.window.close();for(const [name,descriptor]of previous)if(descriptor)Object.defineProperty(globals,name,descriptor);else delete globals[name];}
+});
+
+test('production HK HotelManagement and InventoryPanel enforce Step 6 3-warehouse WMS reconciliation and Step 7 Global Admin read-only HK stock lock',async()=>{
+ const configRequire=createRequire(requireFromSource.resolve('@commercetools-frontend/application-config')),{JSDOM}=configRequire('jsdom');
+ const dom=new JSDOM('<div id="root"></div>',{url:'https://qa.example.invalid'}),globals=globalThis as any,previous=new Map<string,PropertyDescriptor|undefined>();
+ for(const [name,value] of Object.entries({window:dom.window,document:dom.window.document,navigator:dom.window.navigator,HTMLElement:dom.window.HTMLElement,Element:dom.window.Element,getComputedStyle:dom.window.getComputedStyle,IS_REACT_ACT_ENVIRONMENT:true})){
+  previous.set(name,Object.getOwnPropertyDescriptor(globals,name));Object.defineProperty(globals,name,{value,writable:true,configurable:true});
+ }
+ const hotelMgmt=load('hotel-management.tsx',undefined,()=>Promise.resolve({userId:'hk-admin',project:'rosewood-shop-demorosewood-shop-demo',stores:['rosewood-hk'],actions:['read','local-product-manage','inventory-adjust'],newLocalSkuPrefix:'PROP-HK-',distributionChannels:['dist-hk'],editableSupplyChannels:['ch-hotel-hk']}));
+ const staticHotelHtml=render(hotelMgmt.default,{});
+ assert.match(staticHotelHtml,/Rosewood Hong Kong · Property Catalog/);
+ assert.match(staticHotelHtml,/commercetools OOTB-First Mode/);
+
+ const rowsById:Record<string,any>={
+  'inv-asia':{id:'inv-asia',version:1,sku:'RW-GLB-CANDLE-001',quantityOnStock:8,availableQuantity:8,supplyChannel:{id:'ch-asia',obj:{key:'rw-warehouse-asia'}}},
+  'inv-eu':{id:'inv-eu',version:1,sku:'RW-GLB-CANDLE-001',quantityOnStock:14,availableQuantity:14,supplyChannel:{id:'ch-eu',obj:{key:'rw-warehouse-eu'}}},
+  'inv-us':{id:'inv-us',version:1,sku:'RW-GLB-CANDLE-001',quantityOnStock:20,availableQuantity:20,supplyChannel:{id:'ch-us',obj:{key:'rw-warehouse-us'}}},
+  'inv-hk':{id:'inv-hk',version:2,sku:'PROP-HK-COCKTAIL-006',quantityOnStock:18,availableQuantity:18,supplyChannel:{id:'ch-hk',obj:{key:'rw-hotel-hk'}}},
+ };
+ const api=async(path:string,payload?:any)=>{
+  if(payload&&path.startsWith('inventory/')){
+   const id=path.split('/')[1].split('?')[0];
+   rowsById[id]={...rowsById[id],version:rowsById[id].version+1,quantityOnStock:payload.actions[0].quantity,availableQuantity:payload.actions[0].quantity};
+   return structuredClone(rowsById[id]);
+  }
+  if(path.startsWith('inventory?')){
+   return {results:path.includes('PROP-HK-COCKTAIL-006')?[structuredClone(rowsById['inv-hk'])]:[structuredClone(rowsById['inv-asia']),structuredClone(rowsById['inv-eu']),structuredClone(rowsById['inv-us'])]};
+  }
+  if(path.startsWith('inventory/')){
+   const id=path.split('/')[1].split('?')[0];
+   return structuredClone(rowsById[id]);
+  }
+  throw Error('Unexpected inventory request '+path);
+ };
+ const InventoryPanel=load('inventory-panel.tsx',undefined,api).default,{createRoot}=requireFromSource('react-dom/client'),root=createRoot(dom.window.document.getElementById('root'));
+ const text=()=>dom.window.document.body.textContent||'';
+ try{
+  await React.act(async()=>{root.render(React.createElement(IntlProvider,{locale:'en',messages:{}},React.createElement(InventoryPanel,{key:'candle',sku:'RW-GLB-CANDLE-001',canManage:true,isGlobalAdmin:true,lockRegionalToWms:true,roleLabel:'Global Admin'})));});
+  assert.match(text(),/当前库存治理视角：Global Admin/);
+  assert.match(text(),/区域仓由 WMS 同步维护/);
+  const refreshBtn=Array.from(dom.window.document.querySelectorAll('button')).find((b:any)=>b.textContent?.includes('Refresh Latest Inventory (WMS Sync)')) as HTMLButtonElement;
+  assert.ok(refreshBtn&&!refreshBtn.disabled);
+  await React.act(async()=>{refreshBtn.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}));});
+  assert.match(text(),/WMS Regional Sync Completed/);
+  assert.match(text(),/rw-warehouse-asia: 8 → 12 \(WMS: 12\)/);
+  assert.match(text(),/rw-warehouse-eu: 14 → 16 \(WMS: 16\)/);
+  assert.match(text(),/rw-warehouse-us: 20 → 24 \(WMS: 24\)/);
+  assert.match(text(),/✓ Matched/);
+
+  await React.act(async()=>{root.render(React.createElement(IntlProvider,{locale:'en',messages:{}},React.createElement(InventoryPanel,{key:'hk-edit',sku:'PROP-HK-COCKTAIL-006',canManage:true,isGlobalAdmin:false,editableChannelKeys:['rw-hotel-hk'],lockRegionalToWms:true,roleLabel:'HK Property Admin (rosewood-hk)'})));});
+  assert.match(text(),/当前库存治理视角：HK Property Admin \(rosewood-hk\)/);
+  const adjustBtn=Array.from(dom.window.document.querySelectorAll('button')).find((b:any)=>b.textContent==='更正') as HTMLButtonElement|undefined;
+  assert.ok(adjustBtn&&!adjustBtn.disabled,'HK Property Admin must be able to adjust rw-hotel-hk stock');
+
+  await React.act(async()=>{root.render(React.createElement(IntlProvider,{locale:'en',messages:{}},React.createElement(InventoryPanel,{key:'glb-ro',sku:'PROP-HK-COCKTAIL-006',canManage:true,isGlobalAdmin:true,lockRegionalToWms:true,roleLabel:'Global Admin'})));});
+  assert.match(text(),/只读（酒店自有库存，Global Admin 仅可查看）/);
+  assert.equal(Array.from(dom.window.document.querySelectorAll('button')).some((b:any)=>b.textContent==='更正'),false);
  }finally{await React.act(async()=>{root.unmount();});dom.window.close();for(const [name,descriptor]of previous)if(descriptor)Object.defineProperty(globals,name,descriptor);else delete globals[name];}
 });

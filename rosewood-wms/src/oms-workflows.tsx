@@ -19,6 +19,7 @@ import {OMS_CONTAINER,emptyOmsOperations,validateOmsOperations,createAllocation,
   createReturnRequest,prepareReturnReceipt,reconcileReturnReceipt,releaseRejectedReceipt,refundBudget,createRefundRequest,
   cancelReturnRequest,cancelRefundRequest,returnCapacity,reviewOmsRequest,updateConsignment,consignmentTransitions,recordDigitalFulfilment,currentDigitalFulfilment,
   APPENDIX_A_SEQUENCES,deriveCustomerOrderStatus,bulkUpdatePropertyDeliveryOrders,advanceExternalDeliveryOrder,
+  resolveOmsDeliveryOperatorActor,canActorManagePropertyDeliveryOrder,type OmsOrderManageFenceInput,
   type DeliveryOrderStatus,type DigitalFulfilmentRecord,type ConsignmentRecord,
   type OmsOrder,type OmsOperations,type OmsInventory} from './oms-domain';
 import {parseOmsMajorAmount,formatOmsMoney} from './oms-money';
@@ -30,7 +31,12 @@ type Preview={actorId?:string;orderVersion:number;documentVersion:number;summary
 const statuses:Record<string,string>={planned:'Planned — not reserved',cancelled:'Cancelled',requested:'Requested — awaiting execution',receiving:'Receipt reconciliation required',received:'Receipt recorded',executing:'Execution pending',completed:'Completed',rejected:'Rejected'};
 
 export default function OrderOperations({order:initialOrder,canManage,onReload,onBusyChange}:{order:OmsOrder;canManage:boolean;onReload?:()=>void|Promise<void>;onBusyChange?:(busy:boolean)=>void}){
-  const operatorId=useApplicationContext(context=>context.user?.id);
+  const {operatorId,isProjectAdmin,dataFences}=useApplicationContext(context=>({
+    operatorId:context.user?.id,
+    isProjectAdmin:Boolean(context.project?.isUserAdminOfCurrentProject),
+    dataFences:(context as unknown as {dataFences?:OmsOrderManageFenceInput}).dataFences,
+  }));
+  const doOperatorActor=resolveOmsDeliveryOperatorActor({operatorId,isProjectAdmin,dataFences});
   const api=useCommerceApi(),lock=useRef(false),storageKey=`rw-oms-operation-attempt:${initialOrder.id}`;
   const [order,setOrder]=React.useState(initialOrder),[document,setDocument]=useState<Document>(),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false);
   const [error,setError]=useState(''),[message,setMessage]=useState(''),[blocked,setBlocked]=useState(false),[preview,setPreview]=useState<Preview>();
@@ -162,6 +168,7 @@ export default function OrderOperations({order:initialOrder,canManage,onReload,o
     <Text.Detail>Records persist in commercetools. Version conflicts require a new review. Stock reservation, restocking and payment refunds are not executed here.</Text.Detail>
     {data.deliveryOrders&&data.deliveryOrders.length>0&&<Section title={`Delivery Orders (Appendix A) · Derived Order Status: ${deriveCustomerOrderStatus(data.deliveryOrders)}`}>
       <Text.Detail>Each Delivery Order tracks its Appendix A fulfilment sequence. Property staff may update individual or bulk status only for delivery orders fulfilled by their own hotel.</Text.Detail>
+      {!doOperatorActor&&<ContentNotification type="info">Hotel delivery order updates require an authenticated Project Admin or Store-fenced Property Admin session (`canManageOrders`).</ContentNotification>}
       <DataTable
         isCondensed
         rows={data.deliveryOrders}
@@ -174,16 +181,17 @@ export default function OrderOperations({order:initialOrder,canManage,onReload,o
           {key:'tracking',label:'Tracking / Action'},
         ]}
         itemRenderer={(row,col)=>{
-          if(col.key==='select')return row.fulfilmentActor==='property'?<input type="checkbox" aria-label={`Select ${row.code}`} checked={Boolean(selectedDoCodes[row.code])} disabled={disabled} onChange={e=>setSelectedDoCodes(prev=>({...prev,[row.code]:e.target.checked}))}/>:'—';
+          const rowAuthorized=canActorManagePropertyDeliveryOrder(doOperatorActor,row);
+          if(col.key==='select')return row.fulfilmentActor==='property'?<input type="checkbox" aria-label={`Select ${row.code}`} checked={Boolean(selectedDoCodes[row.code])} disabled={disabled||!rowAuthorized} onChange={e=>setSelectedDoCodes(prev=>({...prev,[row.code]:e.target.checked}))}/>:'—';
           if(col.key==='code')return <strong>{row.code}</strong>;
           if(col.key==='method')return row.fulfilmentMethod;
           if(col.key==='source')return `${row.warehouseOrLocation} (${row.fulfilmentActor})`;
           if(col.key==='status')return row.status;
           if(row.fulfilmentMethod==='DigitalDelivery'){
-            return <SecondaryButton label={`Resend via Braze${row.resendCount?` (${row.resendCount})`:''}`} isDisabled={disabled} onClick={()=>showPreview({actorId:operatorId,marker:{id:row.id,collection:'deliveryOrders',status:'Email Delivered'},summary:`Trigger Braze digital delivery resend for ${row.code}.`,build:(fresh,current)=>advanceExternalDeliveryOrder(fresh,current,{code:row.code,sourceSystem:'Braze',status:'Email Delivered',resend:true})})}/>;
+            return <SecondaryButton label={`Resend via Braze${row.resendCount?` (${row.resendCount})`:''}`} isDisabled={disabled||!doOperatorActor} onClick={()=>showPreview({actorId:operatorId,marker:{id:row.id,collection:'deliveryOrders',status:'Email Delivered'},summary:`Trigger Braze digital delivery resend for ${row.code}.`,build:(fresh,current)=>advanceExternalDeliveryOrder(fresh,current,{code:row.code,sourceSystem:'Braze',status:'Email Delivered',resend:true})})}/>;
           }
           if(row.fulfilmentActor==='property'&&row.fulfilmentMethod==='HomeDelivery'){
-            return <TextField name={`do-track-${row.code}`} title="Carrier Tracking" value={doTrackingNumbers[row.code]??(row.trackingNumber||'')} isDisabled={disabled} onChange={e=>setDoTrackingNumbers(prev=>({...prev,[row.code]:e.target.value}))}/>;
+            return <TextField name={`do-track-${row.code}`} title="Carrier Tracking" value={doTrackingNumbers[row.code]??(row.trackingNumber||'')} isDisabled={disabled||!rowAuthorized} onChange={e=>setDoTrackingNumbers(prev=>({...prev,[row.code]:e.target.value}))}/>;
           }
           return row.trackingNumber||'Managed by WMS / Property';
         }}
@@ -194,13 +202,14 @@ export default function OrderOperations({order:initialOrder,canManage,onReload,o
           title="Property Staff Status Update (Selected DOs)"
           value={bulkDoStatus}
           options={[...new Set([...APPENDIX_A_SEQUENCES.HomeDelivery,...APPENDIX_A_SEQUENCES.ClickAndCollect])].filter(s=>s!=='Created').map(s=>({value:s,label:s}))}
-          isDisabled={disabled}
+          isDisabled={disabled||!doOperatorActor}
           onChange={e=>{setBulkDoStatus(String(e.target.value));clearPreview();}}
         />
         <PrimaryButton
           label="Review Property DO Status Update"
-          isDisabled={disabled||!Object.values(selectedDoCodes).some(Boolean)}
+          isDisabled={disabled||!doOperatorActor||!Object.values(selectedDoCodes).some(Boolean)}
           onClick={()=>{
+            if(!doOperatorActor)return;
             const codes=Object.entries(selectedDoCodes).filter(([,v])=>v).map(([k])=>k);
             const first=data.deliveryOrders!.find(d=>d.code===codes[0]);
             if(!first)return;
@@ -208,7 +217,7 @@ export default function OrderOperations({order:initialOrder,canManage,onReload,o
               actorId:operatorId,
               marker:{id:first.id,collection:'deliveryOrders',status:bulkDoStatus},
               summary:`Update ${codes.join(', ')} to "${bulkDoStatus}".`,
-              build:(fresh,current)=>bulkUpdatePropertyDeliveryOrders(fresh,current,{role:'property_admin',storeKey:first.fulfilmentStoreKey,operatorId:operatorId||'mc-operator'},codes.map(code=>({code,status:bulkDoStatus as DeliveryOrderStatus,trackingNumber:doTrackingNumbers[code]}))),
+              build:(fresh,current)=>bulkUpdatePropertyDeliveryOrders(fresh,current,doOperatorActor,codes.map(code=>({code,status:bulkDoStatus as DeliveryOrderStatus,trackingNumber:doTrackingNumbers[code]}))),
             });
           }}
         />
