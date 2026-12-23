@@ -467,6 +467,24 @@ test('production OMS Delivery Orders table allows Regional WMS Preparing Shipmen
  const button=(label:string)=>Array.from(dom.window.document.querySelectorAll('button')).find((b:any)=>b.textContent?.includes(label)) as HTMLButtonElement|undefined;
  try{
   await React.act(async()=>{root.render(React.createElement(IntlProvider,{locale:'en',messages:{}},React.createElement(component,{order:liveOrder,canManage:true})));});
+  assert.match(text(),/Items \/ SKUs/);
+  assert.match(text(),/Sports tank/);
+  assert.match(text(),/RW-GLB-TANK-003/);
+  assert.match(text(),/Step 1\/8/);
+  assert.match(text(),/Split Delivery Orders/);
+
+  // Reallocate DO-102 from rw-warehouse-eu to rw-warehouse-asia before preparation begins (Req 005 locked customer order total)
+  const reallocSelect=dom.window.document.querySelector('select[aria-label="Reallocate warehouse for DO-102"]') as HTMLSelectElement;
+  assert.ok(reallocSelect,'Expected warehouse reallocation select for DO-102');
+  await React.act(async()=>{reallocSelect.value='rw-warehouse-asia';reallocSelect.dispatchEvent(new dom.window.Event('change',{bubbles:true}));});
+  const reallocBtn=button('Reallocate Warehouse');
+  assert.ok(reallocBtn&&!reallocBtn.disabled);
+  await React.act(async()=>{reallocBtn!.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}));});
+  await React.act(async()=>{button('Confirm Save')!.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}));});
+  assert.equal(doc.value.deliveryOrders[0].warehouseOrLocation,'rw-warehouse-asia');
+  assert.equal(doc.value.deliveryOrders[0].reassignedFromWarehouse,'rw-warehouse-eu');
+  assert.match(text(),/Reallocated from rw-warehouse-eu · Customer Total Locked/);
+
   const select=dom.window.document.querySelector('select[aria-label="WMS target status for DO-102"]') as HTMLSelectElement;
   assert.ok(select,'Expected WMS milestone select for DO-102');
   await React.act(async()=>{select.value='Preparing Shipment';select.dispatchEvent(new dom.window.Event('change',{bubbles:true}));});

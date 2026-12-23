@@ -26,6 +26,7 @@ export type DeliveryOrderRecord={
   fulfilmentActor:'wms'|'property'|'digital';
   fulfilmentStoreKey?:string;
   warehouseOrLocation:string;
+  reassignedFromWarehouse?:string;
   status:DeliveryOrderStatus;
   trackingNumber?:string;
   resendCount?:number;
@@ -95,6 +96,7 @@ export function validateOmsOperations(value:unknown,orderId:string):OmsOperation
       check(APPENDIX_A_SEQUENCES[row.fulfilmentMethod].includes(row.status),'Invalid Appendix A delivery order status.');
       check(Number.isFinite(Date.parse(row.updatedAt))&&Number.isSafeInteger(row.orderVersionObserved)&&row.orderVersionObserved>0,'Invalid delivery order timestamp or version.');
       text(row.warehouseOrLocation,'Fulfilment location',120);text(row.updatedBy,'Updated by',120);
+      if(row.reassignedFromWarehouse!==undefined)text(row.reassignedFromWarehouse,'Original warehouse',120);
       ids.add(row.id);codes.add(row.code);
     }
   }
@@ -382,6 +384,36 @@ export function advanceExternalDeliveryOrder(
     ...current,status:input.status,...(nextTracking&&{trackingNumber:nextTracking}),
     ...(input.resend&&{resendCount:(current.resendCount||0)+1}),
     updatedAt:at,updatedBy:input.sourceSystem,orderVersionObserved:order.version!,
+  };
+  return validateOmsOperations({...data,deliveryOrders:(data.deliveryOrders||[]).map(row=>row.code===input.code?updated:row)},order.id);
+}
+
+export const REGIONAL_WMS_LOCATIONS=['rw-warehouse-asia','rw-warehouse-eu','rw-warehouse-us'] as const;
+
+export function reallocateRegionalWmsDeliveryOrder(
+  order:OmsOrder,
+  data:OmsOperations,
+  actor:OmsDeliveryOperatorActor,
+  input:{code:string;newWarehouse:string},
+  at=new Date().toISOString()
+):OmsOperations{
+  validateOmsOperations(data,order.id);
+  check(order.orderState!=='Cancelled','Cancelled orders cannot reallocate delivery orders.');
+  check(actor&&actor.role==='global_admin','Only Global Admin can reallocate regional WMS delivery orders.');
+  const current=(data.deliveryOrders||[]).find(row=>row.code===input.code);
+  check(current,`Delivery order ${input.code} not found.`);
+  check(current.fulfilmentActor==='wms',`Delivery order ${input.code} is not fulfilled by a Regional WMS warehouse.`);
+  check(current.status==='Created'||current.status==='Acknowledged',`Delivery order ${input.code} can only be reallocated before warehouse preparation begins.`);
+  check((REGIONAL_WMS_LOCATIONS as readonly string[]).includes(input.newWarehouse),`Unsupported regional WMS warehouse: ${input.newWarehouse}.`);
+  check(input.newWarehouse!==current.warehouseOrLocation,`Delivery order ${input.code} is already assigned to ${input.newWarehouse}.`);
+  check(Date.parse(at)>=Date.parse(current.updatedAt),'Reallocation timestamp precedes previous delivery order update.');
+  const updated:DeliveryOrderRecord={
+    ...current,
+    warehouseOrLocation:input.newWarehouse,
+    reassignedFromWarehouse:current.reassignedFromWarehouse||current.warehouseOrLocation,
+    updatedAt:at,
+    updatedBy:`Global Admin (${text(actor.operatorId,'Operator ID',120)})`,
+    orderVersionObserved:order.version!,
   };
   return validateOmsOperations({...data,deliveryOrders:(data.deliveryOrders||[]).map(row=>row.code===input.code?updated:row)},order.id);
 }

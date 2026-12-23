@@ -10,7 +10,7 @@ import SecondaryButton from '@commercetools-uikit/secondary-button';
 import {ContentNotification} from '@commercetools-uikit/notifications';
 import {useCommerceApi, type Order} from './api';
 import {fulfillmentLines, buildDeliveryAction, errorMessage, orderDeliveries, type FulfillmentLine} from './domain';
-import {CodeBadge, NativeLink, Notice, Section, StatusPill} from './shared';
+import {CodeBadge, NativeLink, Notice, Section, StatusPill, SubNavTabs, WorkspaceBanner} from './shared';
 import {createDeliveryAttempt} from './delivery-attempt';
 import OrderOperations from './oms-workflows';
 import {OrderInformation} from './oms-presentation';
@@ -39,6 +39,7 @@ export default function OrderPanel({
   const [preview, setPreview] = useState<ReturnType<typeof buildDeliveryAction>>();
   const [needsReload, setNeedsReload] = useState(false);
   const [workflowsBusy, setWorkflowsBusy] = useState(false);
+  const [panelTab, setPanelTab] = useState<'all' | 'workflows' | 'dispatch'>('all');
   const [attempt] = useState(() => createDeliveryAttempt(window.sessionStorage, new URL(nativeUrl).pathname.split('/')[1], id));
   const saving = useRef(false);
 
@@ -148,8 +149,23 @@ export default function OrderPanel({
   const nativeLines = new Map<string, Order['lineItems'][number]>((order.lineItems || []).map(line => [line.id, line]));
   const warehouseOf = (line: FulfillmentLine) => lineFulfilmentWarehouse(nativeLines.get(line.id) || {}, line.classification.type === 'digital');
 
+  const showWorkflows = panelTab === 'all' || panelTab === 'workflows';
+  const showNativeDispatch = panelTab === 'all' || panelTab === 'dispatch';
+
   return (
     <Spacings.Stack scale="l">
+      <WorkspaceBanner
+        title={`Rosewood OMS · Order ${order.orderNumber || order.id}`}
+        subtitle="Built-in Split Delivery Order Orchestration, Store-Fenced Fulfilment & Native Parcel Recording"
+        badge={
+          <StatusPill
+            label={`${order.orderState || 'Open'} · ${order.shipmentState || 'Pending'}`}
+            tone={order.orderState === 'Complete' ? 'success' : order.orderState === 'Cancelled' ? 'critical' : 'info'}
+            withDot
+          />
+        }
+      />
+
       <Notice error={error || lineError} message={message} />
 
       <Section
@@ -173,21 +189,38 @@ export default function OrderPanel({
           </React.Fragment>
         }
       >
-        <Text.Detail>
-          Version {order.version} · {order.orderState} · {order.shippingMode || 'Single'} shipping
-        </Text.Detail>
+        <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10}}>
+          <Text.Detail>
+            Version {order.version} · {order.orderState} · {order.shippingMode || 'Single'} shipping
+          </Text.Detail>
+          <SubNavTabs<'all' | 'workflows' | 'dispatch'>
+            label="Order Fulfilment Workspace Sections"
+            value={panelTab}
+            options={[
+              {value: 'all', label: 'All Order Sections'},
+              {value: 'workflows', label: 'Split Delivery Orders & OMS'},
+              {value: 'dispatch', label: 'Native Line Items & Parcels', count: physicalLines.length},
+            ]}
+            onChange={setPanelTab}
+          />
+        </div>
       </Section>
 
       <OrderInformation order={order} />
 
-      <OrderOperations
-        key={order.id}
-        order={order}
-        canManage={canManage && !busy && !loading}
-        roleOverride={roleOverride}
-        onReload={reload}
-        onBusyChange={setWorkflowsBusy}
-      />
+      {showWorkflows && (
+        <OrderOperations
+          key={order.id}
+          order={order}
+          canManage={canManage && !busy && !loading}
+          roleOverride={roleOverride}
+          onReload={reload}
+          onBusyChange={setWorkflowsBusy}
+        />
+      )}
+
+      {showNativeDispatch && (
+        <React.Fragment>
 
       <Section
         title="OMS · Physical Items"
@@ -434,6 +467,8 @@ export default function OrderPanel({
           </details>
         ))}
       </Section>
+        </React.Fragment>
+      )}
     </Spacings.Stack>
   );
 }

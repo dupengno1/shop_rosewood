@@ -8,17 +8,17 @@ import PrimaryButton from '@commercetools-uikit/primary-button';
 import SecondaryButton from '@commercetools-uikit/secondary-button';
 import LoadingSpinner from '@commercetools-uikit/loading-spinner';
 import {ContentNotification} from '@commercetools-uikit/notifications';
-import {useCommerceApi,type Order} from './api';
+import {useCommerceApi,localized,type Order} from './api';
 import DataTable from '@commercetools-uikit/data-table';
 import {orderConsignments,warehouseName} from './operations-data';
 import {errorMessage,fulfillmentLines} from './domain';
 import {readInventoryRows} from './inventory-data';
 import {readOperation,createOperation,updateOperation,operationStatus,type OperationDocument} from './operation-store';
-import {CodeBadge,Notice,Section,StatusPill} from './shared';
+import {CodeBadge,KpiStrip,Notice,Section,StatusPill,SubNavTabs} from './shared';
 import {OMS_CONTAINER,emptyOmsOperations,validateOmsOperations,createAllocation,cancelAllocation,lineInventoryContext,
   createReturnRequest,prepareReturnReceipt,reconcileReturnReceipt,releaseRejectedReceipt,refundBudget,createRefundRequest,
   cancelReturnRequest,cancelRefundRequest,returnCapacity,reviewOmsRequest,updateConsignment,consignmentTransitions,recordDigitalFulfilment,currentDigitalFulfilment,
-  APPENDIX_A_SEQUENCES,deriveCustomerOrderStatus,deriveNativeOrderSyncActions,bulkUpdatePropertyDeliveryOrders,advanceExternalDeliveryOrder,
+  APPENDIX_A_SEQUENCES,APPENDIX_A_TERMINAL,REGIONAL_WMS_LOCATIONS,deriveCustomerOrderStatus,deriveNativeOrderSyncActions,bulkUpdatePropertyDeliveryOrders,advanceExternalDeliveryOrder,reallocateRegionalWmsDeliveryOrder,
   resolveOmsDeliveryOperatorActor,canActorManagePropertyDeliveryOrder,type OmsOrderManageFenceInput,
   type DeliveryOrderStatus,type DigitalFulfilmentRecord,type ConsignmentRecord,
   type OmsOrder,type OmsOperations,type OmsInventory} from './oms-domain';
@@ -28,6 +28,20 @@ import {readOrderReservationCart,orderReservationRows,reservationTotal,type Rese
 type Document=OperationDocument<OmsOperations>;
 type Marker={id:string;collection:'allocations'|'returns'|'refunds'|'consignments'|'digitalFulfilment'|'deliveryOrders';status:string;approval?:string};
 type Preview={actorId?:string;orderVersion:number;documentVersion:number;summary:string;marker:Marker;build?:(order:OmsOrder,data:OmsOperations,inventory?:OmsInventory)=>OmsOperations;inventory?:OmsInventory;receiptId?:string};
+type OmsWorkflowTab='all'|'delivery-orders'|'consignments'|'allocations'|'after-sales';
+const SOURCE_LABELS:Record<string,string>={
+  'rw-warehouse-asia':'Asia Regional WMS',
+  'warehouse-asia':'Asia Regional WMS',
+  'rw-warehouse-eu':'Europe Regional WMS',
+  'warehouse-eu':'Europe Regional WMS',
+  'rw-warehouse-us':'US Regional WMS',
+  'warehouse-us':'US Regional WMS',
+  'rw-hotel-hk':'Rosewood HK Storeroom',
+  'hotel-hk':'Rosewood HK Storeroom',
+  'rw-hotel-munich':'Rosewood Munich Storeroom',
+  'hotel-munich':'Rosewood Munich Storeroom',
+  'givex-braze':'Givex · Braze Digital Gateway',
+};
 const statuses:Record<string,string>={planned:'Planned — not reserved',cancelled:'Cancelled',requested:'Requested — awaiting execution',receiving:'Receipt reconciliation required',received:'Receipt recorded',executing:'Execution pending',completed:'Completed',rejected:'Rejected'};
 
 export default function OrderOperations({order:initialOrder,canManage,roleOverride,onReload,onBusyChange}:{order:OmsOrder;canManage:boolean;roleOverride?:'global'|'hk-property'|'munich-property'|null;onReload?:()=>void|Promise<void>;onBusyChange?:(busy:boolean)=>void}){
@@ -49,6 +63,7 @@ export default function OrderOperations({order:initialOrder,canManage,roleOverri
   const [cancellationReasons,setCancellationReasons]=useState<Record<string,string>>({});
   const [statusReasons,setStatusReasons]=useState<Record<string,string>>({}),[nextStatuses,setNextStatuses]=useState<Record<string,ConsignmentRecord['status']>>({}),[approvalReasons,setApprovalReasons]=useState<Record<string,string>>({});
   const [selectedDoCodes,setSelectedDoCodes]=useState<Record<string,boolean>>({}),[bulkDoStatus,setBulkDoStatus]=useState<string>('Acknowledged'),[doTrackingNumbers,setDoTrackingNumbers]=useState<Record<string,string>>({}),[wmsTargetStatuses,setWmsTargetStatuses]=useState<Record<string,DeliveryOrderStatus>>({});
+  const [workflowTab,setWorkflowTab]=useState<OmsWorkflowTab>('all'),[reallocateTargets,setReallocateTargets]=useState<Record<string,string>>({});
   const data=document?.value||emptyOmsOperations(initialOrder.id);
   const clearPreview=()=>setPreview(undefined);
   const reload=useCallback(async()=>{
@@ -171,13 +186,41 @@ export default function OrderOperations({order:initialOrder,canManage,roleOverri
     }catch(e){setError(errorMessage(e));}finally{lock.current=false;setBusy(false);}
   }
   const groups=orderConsignments(order as Order),digitalRecord=currentDigitalFulfilment(order,data),reservationRows=orderReservationRows(order as Order,reservationObservation,reservationClock);
+  const deliveryOrderList=data.deliveryOrders||[];
+  const derivedOrderStatus=deriveCustomerOrderStatus(deliveryOrderList);
+  const completedDoCount=deliveryOrderList.filter(row=>row.status===APPENDIX_A_TERMINAL[row.fulfilmentMethod]).length;
+  const lineNameById=new Map<string,string>((order.lineItems||[]).map(li=>[li.id,localized(li.name)||li.variant?.sku||li.id]));
+  const showDoTab=workflowTab==='all'||workflowTab==='delivery-orders';
+  const showConsignmentsTab=workflowTab==='all'||workflowTab==='consignments';
+  const showAllocationsTab=workflowTab==='all'||workflowTab==='allocations';
+  const showAfterSalesTab=workflowTab==='all'||workflowTab==='after-sales';
   const approvalActions=(collection:'returns'|'refunds',id:string,status:string,approval?:{status:string})=>status==='requested'&&(!approval||approval.status==='pending')?<Spacings.Stack scale="s"><TextField name={`approval-${id}`} title="Approval reason" value={approvalReasons[id]||''} isDisabled={disabled} onChange={event=>{setApprovalReasons(previous=>({...previous,[id]:event.target.value}));clearPreview();}}/><Spacings.Inline>{(['approved','rejected'] as const).map(decision=><SecondaryButton key={decision} label={decision==='approved'?'Review approval':'Review rejection'} isDisabled={disabled} onClick={()=>showPreview({marker:{id,collection,status:collection==='refunds'&&decision==='rejected'?'rejected':'requested',approval:decision},summary:`Record ${decision} decision for this request. This does not execute a refund, restock or create a replacement order.`,build:(fresh,current)=>reviewOmsRequest(fresh,current,collection,id,decision,approvalReasons[id]||'')})}/>)}</Spacings.Inline></Spacings.Stack>:null;
   return <Section title="OMS · Allocation, Returns & Refund Requests" subtitle="Durable CustomObject operational workflows with optimistic concurrency protection">
     <Notice error={error||domainError} message={message}/>
-    <Spacings.Inline><SecondaryButton label="Refresh Operations / Verify Result" isDisabled={busy||loading} onClick={()=>void reload()}/>{loading&&<LoadingSpinner/>}</Spacings.Inline>
+    <KpiStrip items={[
+      {label:'Derived Order Status',value:derivedOrderStatus,helper:deliveryOrderList.length?`${completedDoCount} / ${deliveryOrderList.length} DOs at Appendix A terminal state`:'Native order state active',tone:'brand'},
+      {label:'Split Delivery Orders',value:deliveryOrderList.length,helper:'Regional WMS · Hotel · Givex/Braze'},
+      {label:'Consignment Groups',value:groups.length,helper:'Supply-channel groupings'},
+      {label:'After-Sales Requests',value:data.returns.length+data.refunds.length,helper:`${data.returns.length} returns · ${data.refunds.length} refunds`},
+    ]}/>
+    <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',flexWrap:'wrap',gap:10}}>
+      <SubNavTabs<OmsWorkflowTab>
+        label="OMS Workflow Views"
+        value={workflowTab}
+        options={[
+          {value:'all',label:'All Workflows'},
+          {value:'delivery-orders',label:'Split Delivery Orders',count:deliveryOrderList.length},
+          {value:'consignments',label:'Consignments',count:groups.length},
+          {value:'allocations',label:'Inventory & Allocations',count:data.allocations.length},
+          {value:'after-sales',label:'Returns & Refunds',count:data.returns.length+data.refunds.length},
+        ]}
+        onChange={setWorkflowTab}
+      />
+      <Spacings.Inline><SecondaryButton label="Refresh Operations / Verify Result" isDisabled={busy||loading} onClick={()=>void reload()}/>{loading&&<LoadingSpinner/>}</Spacings.Inline>
+    </div>
     <Text.Detail>Records persist in commercetools. Version conflicts require a new review. Stock reservation, restocking and payment refunds are not executed here.</Text.Detail>
-    {data.deliveryOrders&&data.deliveryOrders.length>0&&<Section title={`Delivery Orders · Derived Order Status: ${deriveCustomerOrderStatus(data.deliveryOrders)}`} subtitle="Store-fenced property and regional WMS delivery order progression">
-      <Text.Detail>Each Delivery Order tracks its governed fulfilment sequence. Property staff may update individual or bulk status only for delivery orders fulfilled by their own hotel.</Text.Detail>
+    {showDoTab&&data.deliveryOrders&&data.deliveryOrders.length>0&&<Section title={`Delivery Orders · Derived Order Status: ${derivedOrderStatus}`} subtitle="Store-fenced property and regional WMS delivery order progression" badge={<StatusPill label={derivedOrderStatus} tone={derivedOrderStatus==='Order Completed'?'success':derivedOrderStatus==='Partially Fulfilled'?'warning':'info'} withDot/>}>
+      <Text.Detail>Each Delivery Order tracks its governed Appendix A fulfilment sequence. Property staff may update individual or bulk status only for delivery orders fulfilled by their own hotel; regional warehouse reallocation preserves the customer&apos;s locked order total.</Text.Detail>
       {!doOperatorActor&&<ContentNotification type="info">Hotel delivery order updates require an authenticated Project Admin or Store-fenced Property Admin session (`canManageOrders`).</ContentNotification>}
       <DataTable
         isCondensed
@@ -187,6 +230,7 @@ export default function OrderOperations({order:initialOrder,canManage,roleOverri
           {key:'code',label:'DO Code'},
           {key:'method',label:'Fulfilment Method'},
           {key:'source',label:'Source / Location'},
+          {key:'items',label:'Items / SKUs'},
           {key:'status',label:'Fulfilment Status'},
           {key:'tracking',label:'Tracking / Action'},
         ]}
@@ -195,10 +239,35 @@ export default function OrderOperations({order:initialOrder,canManage,roleOverri
           if(col.key==='select')return row.fulfilmentActor==='property'?<input type="checkbox" aria-label={`Select ${row.code}`} checked={Boolean(selectedDoCodes[row.code])} disabled={disabled||!rowAuthorized} onChange={e=>setSelectedDoCodes(prev=>({...prev,[row.code]:e.target.checked}))}/>:'—';
           if(col.key==='code')return <CodeBadge>{row.code}</CodeBadge>;
           if(col.key==='method')return row.fulfilmentMethod;
-          if(col.key==='source')return `${row.warehouseOrLocation} (${row.fulfilmentActor})`;
+          if(col.key==='source'){
+            return <div style={{display:'flex',flexDirection:'column',gap:3}}>
+              <span style={{fontWeight:600,color:'#101828'}}>{SOURCE_LABELS[row.warehouseOrLocation]||row.warehouseOrLocation}</span>
+              <span style={{fontSize:11,color:'#667085'}}><CodeBadge>{row.warehouseOrLocation}</CodeBadge> · {row.fulfilmentActor}</span>
+              {row.reassignedFromWarehouse&&<StatusPill label={`Reallocated from ${row.reassignedFromWarehouse} · Customer Total Locked`} tone="warning"/>}
+            </div>;
+          }
+          if(col.key==='items'){
+            return <div style={{display:'flex',flexDirection:'column',gap:4}}>
+              {(row.items||[]).map((item,idx)=><div key={`${item.sku}-${idx}`} style={{fontSize:12}}>
+                <strong>{lineNameById.get(item.lineItemId)||item.sku}</strong>{' '}
+                <CodeBadge>{item.sku}</CodeBadge> × <strong>{item.quantity}</strong>
+              </div>)}
+            </div>;
+          }
           if(col.key==='status'){
-            const completed=row.status==='Goods Receipted'||row.status==='Goods Collected'||row.status==='Email Delivered';
-            return <StatusPill label={row.status} tone={completed?'success':'info'}/>;
+            const seq=APPENDIX_A_SEQUENCES[row.fulfilmentMethod];
+            const stepIndex=Math.max(0,seq.indexOf(row.status));
+            const pct=Math.round(((stepIndex+1)/seq.length)*100);
+            const completed=row.status===APPENDIX_A_TERMINAL[row.fulfilmentMethod];
+            return <div style={{display:'flex',flexDirection:'column',gap:5,minWidth:155}}>
+              <div><StatusPill label={row.status} tone={completed?'success':'info'} withDot/></div>
+              <div style={{display:'flex',alignItems:'center',gap:6}}>
+                <div style={{flex:1,height:5,borderRadius:999,background:'#e4e7ec',overflow:'hidden'}}>
+                  <div style={{width:`${pct}%`,height:'100%',background:completed?'#12b76a':'#602c3d'}}/>
+                </div>
+                <span style={{fontSize:11,color:'#667085',whiteSpace:'nowrap'}}>Step {stepIndex+1}/{seq.length}</span>
+              </div>
+            </div>;
           }
           if(row.fulfilmentMethod==='DigitalDelivery'){
             if(row.status!=='Email Delivered'){
@@ -214,12 +283,23 @@ export default function OrderOperations({order:initialOrder,canManage,roleOverri
             const remaining=seq.slice(seq.indexOf(row.status)+1);
             const defaultNext:DeliveryOrderStatus=row.status==='In Transit'||row.status==='Out for Delivery'?'Goods Receipted':remaining.includes('In Transit')?'In Transit':remaining[0];
             const nextWmsStatus=remaining.includes(wmsTargetStatuses[row.code])?wmsTargetStatuses[row.code]:defaultNext;
-            return <span style={{display:'inline-flex',alignItems:'center',gap:6,flexWrap:'wrap'}}>
-              <select aria-label={`WMS target status for ${row.code}`} value={nextWmsStatus} disabled={disabled} onChange={e=>{setWmsTargetStatuses(prev=>({...prev,[row.code]:e.target.value as DeliveryOrderStatus}));clearPreview();}} style={{padding:'5px 8px',borderRadius:6,border:'1px solid #d0d5dd',fontSize:12,background:'#ffffff',color:'#101828'}}>
-                {remaining.map(opt=><option key={opt} value={opt}>{opt}</option>)}
-              </select>
-              <SecondaryButton label={`WMS → ${nextWmsStatus}`} isDisabled={disabled} onClick={()=>showPreview({actorId:operatorId,marker:{id:row.id,collection:'deliveryOrders',status:nextWmsStatus},summary:`Simulate Regional WMS callback advancing ${row.code} to "${nextWmsStatus}".`,build:(fresh,current)=>advanceExternalDeliveryOrder(fresh,current,{code:row.code,sourceSystem:'WMS',status:nextWmsStatus,trackingNumber:row.trackingNumber||`WMS-${row.code}`})})}/>
-            </span>;
+            const candidateWhs=REGIONAL_WMS_LOCATIONS.filter(wh=>wh!==row.warehouseOrLocation);
+            const targetWh=candidateWhs.includes(reallocateTargets[row.code] as typeof REGIONAL_WMS_LOCATIONS[number])?reallocateTargets[row.code]:candidateWhs[0];
+            const canReallocate=row.status==='Created'||row.status==='Acknowledged';
+            return <div style={{display:'flex',flexDirection:'column',gap:6}}>
+              <span style={{display:'inline-flex',alignItems:'center',gap:6,flexWrap:'wrap'}}>
+                <select aria-label={`WMS target status for ${row.code}`} value={nextWmsStatus} disabled={disabled} onChange={e=>{setWmsTargetStatuses(prev=>({...prev,[row.code]:e.target.value as DeliveryOrderStatus}));clearPreview();}} style={{padding:'5px 8px',borderRadius:6,border:'1px solid #d0d5dd',fontSize:12,background:'#ffffff',color:'#101828'}}>
+                  {remaining.map(opt=><option key={opt} value={opt}>{opt}</option>)}
+                </select>
+                <SecondaryButton label={`WMS → ${nextWmsStatus}`} isDisabled={disabled} onClick={()=>showPreview({actorId:operatorId,marker:{id:row.id,collection:'deliveryOrders',status:nextWmsStatus},summary:`Simulate Regional WMS callback advancing ${row.code} to "${nextWmsStatus}".`,build:(fresh,current)=>advanceExternalDeliveryOrder(fresh,current,{code:row.code,sourceSystem:'WMS',status:nextWmsStatus,trackingNumber:row.trackingNumber||`WMS-${row.code}`})})}/>
+              </span>
+              {canReallocate&&<span style={{display:'inline-flex',alignItems:'center',gap:6,flexWrap:'wrap'}}>
+                <select aria-label={`Reallocate warehouse for ${row.code}`} value={targetWh} disabled={disabled} onChange={e=>{setReallocateTargets(prev=>({...prev,[row.code]:e.target.value}));clearPreview();}} style={{padding:'4px 8px',borderRadius:6,border:'1px solid #d0d5dd',fontSize:12,background:'#f9fafb',color:'#344054'}}>
+                  {candidateWhs.map(wh=><option key={wh} value={wh}>Reallocate → {SOURCE_LABELS[wh]||wh}</option>)}
+                </select>
+                <SecondaryButton label="Reallocate Warehouse" isDisabled={disabled} onClick={()=>showPreview({actorId:operatorId,marker:{id:row.id,collection:'deliveryOrders',status:row.status},summary:`Reallocate ${row.code} from ${row.warehouseOrLocation} to ${targetWh}. Customer payable order total remains locked; Rosewood absorbs cross-region freight or duty variance.`,build:(fresh,current)=>reallocateRegionalWmsDeliveryOrder(fresh,current,doOperatorActor,{code:row.code,newWarehouse:targetWh})})}/>
+              </span>}
+            </div>;
           }
           return row.trackingNumber||'Managed by WMS / Property';
         }}
@@ -251,7 +331,8 @@ export default function OrderOperations({order:initialOrder,canManage,roleOverri
         />
       </Spacings.Inline>
     </Section>}
-    <Section title="Consignments">
+    {workflowTab==='delivery-orders'&&(!data.deliveryOrders||data.deliveryOrders.length===0)&&<ContentNotification type="info">No split Delivery Orders are recorded on this order yet. Use Consignments or Native Physical Shipment sections for legacy single-shipment orders.</ContentNotification>}
+    {showConsignmentsTab&&<Section title="Consignments">
       <Text.Detail>Groups use the order&apos;s saved Supply Channels. Progress below is operator-recorded; it does not send goods, confirm carrier delivery or change payment state.</Text.Detail>
       {!groups.length&&<Text.Body>No fulfilment groups are recorded on this order.</Text.Body>}
       {groups.map((group,index)=>{const stored=data.consignments?.find(item=>item.groupId===group.id);const status=stored?.status||'Pending';return <Spacings.Stack scale="m" key={group.id}>
@@ -274,8 +355,8 @@ export default function OrderOperations({order:initialOrder,canManage,roleOverri
         <TextField name={`consignment-reason-${group.id}`} title="Status Reason" value={statusReasons[group.id]||''} isDisabled={disabled||status==='Delivered'} onChange={event=>{setStatusReasons(previous=>({...previous,[group.id]:event.target.value}));clearPreview();}}/>
         <SecondaryButton label="Review Consignment Update" isDisabled={disabled||!consignmentTransitions[status].includes(nextStatuses[group.id])} onClick={()=>{const id=stored?.id||crypto.randomUUID(),nextStatus=nextStatuses[group.id];showPreview({marker:{id,collection:'consignments',status:nextStatus},summary:`Record ${group.warehouse} status as ${nextStatus}. No shipment or financial action is executed.`,build:(fresh,current)=>updateConsignment(fresh,current,{id,groupId:group.id,status:nextStatus,reason:statusReasons[group.id]||''},orderConsignments(fresh as Order).filter(row=>!row.digital).map(row=>row.id))});}}/></React.Fragment>}
       </Spacings.Stack>;})}
-    </Section>
-    <Section title="Inventory Allocation">
+    </Section>}
+    {showAllocationsTab&&<Section title="Inventory Allocation">
       <Text.Detail>Ordered quantities and allocation plans are separate from native reservations. Active Reserved Qty is read from this order&apos;s source Cart and verified against each item and Inventory Entry; it is never inferred from ordered quantities or inventory totals.</Text.Detail>
       <Text.Detail>Source Cart: {(order as Order).cart?.id||'Not recorded'} · Cart State: {reservationObservation.cart?.cartState||'Not recorded'} · Observed: {reservationObservation.observedAt||'Not recorded'}. Use Refresh Operations / Verify Result to read the latest state.</Text.Detail>
       {reservationObservation.error&&<ContentNotification type="warning">{reservationObservation.error}</ContentNotification>}
@@ -287,8 +368,8 @@ export default function OrderOperations({order:initialOrder,canManage,roleOverri
         <Text.Detail>Native Quantity: {row.quantity??'Unknown'} · Active Reserved: {row.active??'Unknown'} · Committed: {row.committed??'Unknown'} · Expires At: {row.expiresAt||'Not recorded'}</Text.Detail>
         <Text.Detail>{row.detail}</Text.Detail>
       </Spacings.Stack>)}
-    </Section>
-    <Section title="Allocation Plans">
+    </Section>}
+    {showAllocationsTab&&<Section title="Allocation Plans">
       <ContentNotification type="info">Plans do not change the original fulfilment warehouse. Tracked items remain bound to that warehouse. Stock may already have been deducted when an order was created; the saved inventory mode does not prove an active reservation. No order-specific reserved quantity is inferred. Review and cancel consumed plans after shipment.</ContentNotification>
       <SelectField name="allocation-line" title="Physical Order Item" value={lineId} options={options.filter(option=>order.lineItems?.some(line=>line.id===option.value))} isDisabled={disabled} onChange={event=>{setLineId(String(event.target.value));clearPreview();}}/>
       {context&&<Text.Detail>Original Warehouse: {context.supplyChannelId||'Unassigned'} · Inventory Mode: {context.inventoryMode}</Text.Detail>}
@@ -302,8 +383,8 @@ export default function OrderOperations({order:initialOrder,canManage,roleOverri
         if(!inventory)return;showPreview({marker:{id,collection:'allocations',status:'planned'},inventory,summary:`Save ${allocationQuantity} items in an allocation plan. No stock reservation, warehouse reassignment or shipment is performed.`,build:(fresh,current,live)=>createAllocation(fresh,current,live!,input)});
       }}/></Spacings.Inline>
       {data.allocations.map(item=><Spacings.Stack key={item.id} scale="s"><Text.Body>{item.sku} · {item.quantity} items · {groups.find(group=>group.id===(item.supplyChannelId||'unassigned'))?.warehouse||item.supplyChannelId||'Unassigned'} · {statuses[item.status]}</Text.Body><Text.Detail>{item.reason}</Text.Detail>{item.status==='planned'&&<Spacings.Inline><SecondaryButton label="Review Plan Cancellation" isDisabled={disabled} onClick={()=>showPreview({marker:{id:item.id,collection:'allocations',status:'cancelled'},summary:'Cancel only this allocation plan. Stock and existing Deliveries remain unchanged.',build:(_fresh,current)=>cancelAllocation(current,item.id)})}/></Spacings.Inline>}</Spacings.Stack>)}
-    </Section>
-    <Section title="Return / Exchange Requests & Receipts">
+    </Section>}
+    {showAfterSalesTab&&<Section title="Return / Exchange Requests & Receipts">
       <Text.Body>Return capacity is recorded shipments less native returns and pending requests. Exchanges store a requested replacement SKU; availability and replacement orders require separate processing. Confirm physical receipt before recording it.</Text.Body>
       <SelectField name="return-kind" title="Request Type" value={returnKind} options={[{value:'return',label:'Return'},{value:'exchange',label:'Exchange'}]} isDisabled={disabled} onChange={event=>{setReturnKind(event.target.value==='exchange'?'exchange':'return');clearPreview();}}/>
       <SelectField name="return-line" title="Returned Item / SKU" value={returnLineId} options={options} isDisabled={disabled} onChange={event=>{setReturnLineId(String(event.target.value));clearPreview();}}/>
@@ -324,8 +405,8 @@ export default function OrderOperations({order:initialOrder,canManage,roleOverri
         {item.status==='receiving'&&<Spacings.Inline><SecondaryButton label="Verify Receipt (no resubmission)" isDisabled={disabled} onClick={()=>void reconcile(item.id)}/></Spacings.Inline>}
         {item.status==='cancelled'&&<Text.Detail>Cancelled At: {item.cancelledAt||'Not recorded'} · Cancellation Reason: {item.cancellationReason||'Not recorded'}</Text.Detail>}
       </Spacings.Stack>)}
-    </Section>
-    <Section title="Refund Requests — Awaiting Payment Execution">
+    </Section>}
+    {showAfterSalesTab&&<Section title="Refund Requests — Awaiting Payment Execution">
       <ContentNotification type="warning">This saves a request; it does not call a payment provider or mark funds refunded. The limit accounts for this workbench&apos;s requests only. Reconcile the payment provider balance before executing any refund.</ContentNotification>
       <Notice error={budgetError}/>
       {budget&&<Text.Detail>Order Total {formatOmsMoney(budget.total,budget.currencyCode,budget.fractionDigits)} · Remaining Request Limit {formatOmsMoney(budget.remaining,budget.currencyCode,budget.fractionDigits)}. Enter a major-unit amount, with up to {budget.fractionDigits} decimal places. The amount is stored in integer minor units.</Text.Detail>}
@@ -343,7 +424,7 @@ export default function OrderOperations({order:initialOrder,canManage,roleOverri
         </React.Fragment>}
         {item.status==='cancelled'&&<Text.Detail>Cancelled At: {item.cancelledAt||'Not recorded'} · Cancellation Reason: {item.cancellationReason||'Not recorded'}</Text.Detail>}
       </Spacings.Stack>)}
-    </Section>
+    </Section>}
     {preview&&<Section title="Confirm Operation"><ContentNotification type="warning">{preview.summary}</ContentNotification><Text.Detail>Order Version {preview.orderVersion} · Operations Version {preview.documentVersion} · Request {preview.marker.id}</Text.Detail><Spacings.Inline><PrimaryButton label={busy?'Saving…':'Confirm Save'} isDisabled={disabled} onClick={()=>void save()}/><SecondaryButton label="Cancel Review" isDisabled={busy} onClick={clearPreview}/></Spacings.Inline></Section>}
   </Section>;
 }

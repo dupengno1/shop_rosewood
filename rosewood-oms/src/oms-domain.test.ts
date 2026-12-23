@@ -352,3 +352,23 @@ test('Project Admin roleOverride previews HK property scope without allowing non
   {action:'changeOrderState',orderState:'Complete'},
  ]);
 });
+
+test('Req 005 & 011: reallocateRegionalWmsDeliveryOrder allows Global Admin pre-dispatch warehouse reassignment while preserving locked Order totalPrice and blocking Property Admins',async()=>{
+ const {createDeliveryOrderRecord,reallocateRegionalWmsDeliveryOrder,advanceExternalDeliveryOrder}=await import('./oms-domain');
+ const o={...order(),totalPrice:{centAmount:51000,currencyCode:'USD'}};
+ let ops=emptyOmsOperations(o.id);
+ ops=createDeliveryOrderRecord(o,ops,{id:id(91),code:'DO-401',fulfilmentMethod:'HomeDelivery',fulfilmentActor:'wms',warehouseOrLocation:'rw-warehouse-asia',items:[{lineItemId:id(2),sku:'RW-GLB-CANDLE-001',quantity:1}]},time);
+
+ // Property Admin cannot reallocate regional WMS warehouse
+ assert.throws(()=>reallocateRegionalWmsDeliveryOrder(o,ops,{role:'property_admin',storeKey:'rosewood-hk',operatorId:'hk-staff'},{code:'DO-401',newWarehouse:'rw-warehouse-eu'},time),/Only Global Admin/);
+
+ // Global Admin reallocates DO-401 from Asia WMS to Europe WMS; order.totalPrice remains untouched
+ ops=reallocateRegionalWmsDeliveryOrder(o,ops,{role:'global_admin',operatorId:'global-ops'},{code:'DO-401',newWarehouse:'rw-warehouse-eu'},time);
+ assert.equal(ops.deliveryOrders![0].warehouseOrLocation,'rw-warehouse-eu');
+ assert.equal(ops.deliveryOrders![0].reassignedFromWarehouse,'rw-warehouse-asia');
+ assert.equal(o.totalPrice.centAmount,51000);
+
+ // Once preparation begins, warehouse reallocation is locked
+ ops=advanceExternalDeliveryOrder(o,ops,{code:'DO-401',sourceSystem:'WMS',status:'Preparing Shipment'},time);
+ assert.throws(()=>reallocateRegionalWmsDeliveryOrder(o,ops,{role:'global_admin',operatorId:'global-ops'},{code:'DO-401',newWarehouse:'rw-warehouse-us'},time),/before warehouse preparation begins/);
+});
