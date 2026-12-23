@@ -410,8 +410,10 @@ test('production ProductPanel enforces 003/004/005/006/007/008 origin-aware RBAC
   assert.match(text(),/rw-candle-launch-promo/);
   assert.match(text(),/Read-Only \(Global Promotion\)/);
 
-  // 2. Global Admin on Global Product: full master/fulfilment edit, B2B property price button, B2C price edit
-  await React.act(async()=>{root.render(React.createElement(IntlProvider,{locale:'en',messages:{}},React.createElement(ProductPanel,{key:'glb-on-glb',id:'prod-glb',nativeUrl:'https://mc.example.invalid/proj/products/prod-glb',canManage:true,canEditPrices:true,canPublish:true,mode:'all',inventoryPolicy:glbPolicy})));});
+  // 2. Global Admin on Global Product: full master/fulfilment edit, B2B property price button, B2C price edit (even when host only grants canManage)
+  await React.act(async()=>{root.render(React.createElement(IntlProvider,{locale:'en',messages:{}},React.createElement(ProductPanel,{key:'glb-on-glb',id:'prod-glb',nativeUrl:'https://mc.example.invalid/proj/products/prod-glb',canManage:true,canEditPrices:false,canPublish:false,mode:'all',inventoryPolicy:glbPolicy})));});
+  assert.match(text(),/Regional Warehouses \(Asia \/ EU \/ US\)/);
+  assert.doesNotMatch(text(),/Primary Fulfilment Routing:\s*Not configured/);
   assert.ok(button('Edit Staged Details & SKU Fulfilment Methods'));
   assert.ok(button('Manage B2B Property Prices'));
   assert.equal(button('Edit amount')?.disabled,false);

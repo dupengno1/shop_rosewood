@@ -233,12 +233,15 @@ test('002/003/004/005: origin-aware product permissions distinguish Global vs ow
   assert.equal(globalOnLocal.canEditPrices, false);
   assert.equal(globalOnLocal.canPublish, false);
 
-  // Global Admin on global product: full edit + B2B dated prices
-  const globalOnGlobal = resolveProductEditPermissions(globalCandle, globalPolicy, grants);
+  // Global Admin on global product: full edit + B2B dated prices (including Custom View host where only canManage is granted)
+  const globalOnGlobal = resolveProductEditPermissions(globalCandle, globalPolicy, { canManage: true, canEditPrices: false, canPublish: false });
   assert.equal(globalOnGlobal.canEditMasterAndFulfilment, true);
   assert.equal(globalOnGlobal.canEditPrices, true);
   assert.equal(globalOnGlobal.canEditB2bPrices, true);
   assert.equal(globalOnGlobal.canPublish, true);
+  const globalReadOnly = resolveProductEditPermissions(globalCandle, globalPolicy, { canManage: false, canEditPrices: false, canPublish: false });
+  assert.equal(globalReadOnly.canEditPrices, false);
+  assert.equal(globalReadOnly.canPublish, false);
 
   // SKU prefix violations block readyToPublish
   const badProperty = structuredClone(hkCocktail);

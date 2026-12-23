@@ -23,7 +23,7 @@ import {CodeBadge, KeyValueGrid, NativeLink, Notice, Section, StatusPill, SubNav
 import InventoryPanel from './inventory-panel';
 import type {InventoryOperatorPolicy} from './inventory-adjustment';
 import {ProductOperationsDetail} from './product-operations';
-import {configuredPrimaryWarehouse} from './fulfilment-warehouse';
+import {productOperationalData} from './operations-data';
 import PricePanel from './price-panel';
 
 type ProductSectionTab = 'all' | 'assortment' | 'pricing' | 'publishing' | 'inventory';
@@ -274,7 +274,7 @@ export default function ProductPanel({
   const currentMeta = governance?.variants.find(v => v.id === current?.id || v.sku === current?.sku);
   const primaryImageUrl = current?.images?.[0]?.url || staged.masterVariant?.images?.[0]?.url || '';
   const productTypeDisplay = formatProductTypeLabel(resolvedTypeLabel || product.productType?.obj?.key || product.productType?.id, governance);
-  const primaryWarehouseLabel = configuredPrimaryWarehouse(staged.masterVariant.attributes).label;
+  const primaryWarehouseLabel = productOperationalData(product, [], false).primaryWarehouse;
   const nativeProductUrl = new URL(nativeUrl);
   nativeProductUrl.pathname = nativeProductUrl.pathname.split('/').slice(0, 4).join('/');
   nativeProductUrl.search = '';

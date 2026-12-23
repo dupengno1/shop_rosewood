@@ -226,7 +226,7 @@ export default function OrderOperations({order:initialOrder,canManage,roleOverri
         isCondensed
         rows={data.deliveryOrders}
         columns={[
-          {key:'select',label:'Select'},
+          {key:'select',label:'Batch',width:'64px'},
           {key:'code',label:'DO Code'},
           {key:'method',label:'Fulfilment Method'},
           {key:'source',label:'Source / Location'},
