@@ -19,7 +19,7 @@ import {OMS_CONTAINER,emptyOmsOperations,validateOmsOperations,createAllocation,
   createReturnRequest,prepareReturnReceipt,reconcileReturnReceipt,releaseRejectedReceipt,refundBudget,createRefundRequest,
   cancelReturnRequest,cancelRefundRequest,returnCapacity,reviewOmsRequest,updateConsignment,consignmentTransitions,recordDigitalFulfilment,currentDigitalFulfilment,
   APPENDIX_A_SEQUENCES,APPENDIX_A_TERMINAL,REGIONAL_WMS_LOCATIONS,deriveCustomerOrderStatus,deriveNativeOrderSyncActions,bulkUpdatePropertyDeliveryOrders,advanceExternalDeliveryOrder,reallocateRegionalWmsDeliveryOrder,
-  resolveOmsDeliveryOperatorActor,canActorManagePropertyDeliveryOrder,type OmsOrderManageFenceInput,
+  effectiveDeliveryOrderHistory,resolveOmsDeliveryOperatorActor,canActorManagePropertyDeliveryOrder,type OmsOrderManageFenceInput,
   type DeliveryOrderStatus,type DigitalFulfilmentRecord,type ConsignmentRecord,
   type OmsOrder,type OmsOperations,type OmsInventory} from './oms-domain';
 import {parseOmsMajorAmount,formatOmsMoney} from './oms-money';
@@ -44,13 +44,23 @@ const SOURCE_LABELS:Record<string,string>={
 };
 const statuses:Record<string,string>={planned:'Planned — not reserved',cancelled:'Cancelled',requested:'Requested — awaiting execution',receiving:'Receipt reconciliation required',received:'Receipt recorded',executing:'Execution pending',completed:'Completed',rejected:'Rejected'};
 
+function formatAuditTimestamp(iso?:string):string{
+  if(!iso)return '—';
+  const parsed=Date.parse(iso);
+  if(!Number.isFinite(parsed))return iso;
+  return new Date(parsed).toISOString().replace('T',' ').slice(0,19)+' UTC';
+}
+
 export default function OrderOperations({order:initialOrder,canManage,roleOverride,onReload,onBusyChange}:{order:OmsOrder;canManage:boolean;roleOverride?:'global'|'hk-property'|'munich-property'|null;onReload?:()=>void|Promise<void>;onBusyChange?:(busy:boolean)=>void}){
-  const {operatorId,isProjectAdmin,dataFences}=useApplicationContext(context=>({
+  const {operatorId,operatorEmail,operatorName,isProjectAdmin,dataFences}=useApplicationContext(context=>({
     operatorId:context.user?.id,
+    operatorEmail:(context.user as {email?:string}|null)?.email,
+    operatorName:[(context.user as {firstName?:string}|null)?.firstName,(context.user as {lastName?:string}|null)?.lastName].filter(Boolean).join(' '),
     isProjectAdmin:Boolean(context.project?.isUserAdminOfCurrentProject),
     dataFences:(context as unknown as {dataFences?:OmsOrderManageFenceInput}).dataFences,
   }));
-  const doOperatorActor=resolveOmsDeliveryOperatorActor({operatorId,isProjectAdmin,dataFences,roleOverride});
+  const operatorLabel=[operatorName,operatorEmail].filter(Boolean).join(' · ')||undefined;
+  const doOperatorActor=resolveOmsDeliveryOperatorActor({operatorId,operatorLabel,isProjectAdmin,dataFences,roleOverride});
   const api=useCommerceApi(),lock=useRef(false),storageKey=`rw-oms-operation-attempt:${initialOrder.id}`;
   const [order,setOrder]=React.useState(initialOrder),[document,setDocument]=useState<Document>(),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false);
   const [error,setError]=useState(''),[message,setMessage]=useState(''),[blocked,setBlocked]=useState(false),[preview,setPreview]=useState<Preview>();
@@ -259,7 +269,9 @@ export default function OrderOperations({order:initialOrder,canManage,roleOverri
             const stepIndex=Math.max(0,seq.indexOf(row.status));
             const pct=Math.round(((stepIndex+1)/seq.length)*100);
             const completed=row.status===APPENDIX_A_TERMINAL[row.fulfilmentMethod];
-            return <div style={{display:'flex',flexDirection:'column',gap:5,minWidth:155}}>
+            const history=effectiveDeliveryOrderHistory(row);
+            const latestStep=history[history.length-1];
+            return <div style={{display:'flex',flexDirection:'column',gap:5,minWidth:220}}>
               <div><StatusPill label={row.status} tone={completed?'success':'info'} withDot/></div>
               <div style={{display:'flex',alignItems:'center',gap:6}}>
                 <div style={{flex:1,height:5,borderRadius:999,background:'#e4e7ec',overflow:'hidden'}}>
@@ -267,6 +279,27 @@ export default function OrderOperations({order:initialOrder,canManage,roleOverri
                 </div>
                 <span style={{fontSize:11,color:'#667085',whiteSpace:'nowrap'}}>Step {stepIndex+1}/{seq.length}</span>
               </div>
+              <div style={{fontSize:11,color:'#475467',lineHeight:1.35}}>
+                Updated <strong>{formatAuditTimestamp(latestStep?.updatedAt||row.updatedAt)}</strong>
+                <br/>
+                by <strong>{latestStep?.updatedBy||row.updatedBy}</strong>
+              </div>
+              <details style={{fontSize:11,marginTop:2,background:'#f9fafb',border:'1px solid #eaecf0',borderRadius:6,padding:'4px 8px'}}>
+                <summary style={{cursor:'pointer',fontWeight:600,color:'#344054'}}>
+                  Step Audit Trail ({history.length} update{history.length===1?'':'s'} · {seq.length} steps)
+                </summary>
+                <div style={{display:'flex',flexDirection:'column',gap:4,marginTop:6}}>
+                  {history.map((entry,hIdx)=><div key={`${entry.status}-${entry.updatedAt}-${hIdx}`} style={{borderLeft:'2px solid #602c3d',paddingLeft:6,lineHeight:1.35}}>
+                    <div style={{fontWeight:600,color:'#101828'}}>{hIdx+1}. {entry.status}</div>
+                    <div style={{color:'#475467'}}>{formatAuditTimestamp(entry.updatedAt)} · by <strong>{entry.updatedBy}</strong></div>
+                    {entry.trackingNumber&&<div style={{color:'#667085'}}>Tracking: {entry.trackingNumber}</div>}
+                    {entry.note&&<div style={{color:'#667085'}}>{entry.note}</div>}
+                  </div>)}
+                  {stepIndex<seq.length-1&&<div style={{color:'#98a2b3',paddingTop:2}}>
+                    Upcoming: {seq.slice(stepIndex+1).join(' → ')}
+                  </div>}
+                </div>
+              </details>
             </div>;
           }
           if(row.fulfilmentMethod==='DigitalDelivery'){

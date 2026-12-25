@@ -31,7 +31,7 @@ function load(file:string,source?:string,api:unknown=()=>{throw new Error('Rende
  assert.match(output,/@emotion\/react/,'The regression must exercise the official classic JSX/Emotion transform.');
  assert.doesNotMatch(output,/react\/jsx-runtime/);
  const module={exports:{} as Record<string,React.ComponentType<any>>};
- const childPanels=new Set(['./inventory-panel','./price-panel','./product-operations']);
+ const childPanels=new Set(['./inventory-panel','./price-panel','./product-operations','./wms-inventory-matrix','./oms-order-creator']);
  const requireDependency=(name:string)=>name==='./api'
   ? {useCommerceApi:()=>api,localized:(value?:Record<string,string>,locale='en')=>value?.[locale]||value?.en||value?.['zh-CN']||value?.['zh-TW']||Object.values(value||{})[0]||''}
   :name==='./hotel-management-api'?{useHotelManagementApi:()=>api}
@@ -308,12 +308,12 @@ test('production HK HotelManagement and InventoryPanel enforce Step 6 3-warehous
   assert.match(text(),/rw-warehouse-eu: 14 → 16 \(WMS: 16\)/);
   assert.match(text(),/rw-warehouse-us: 20 → 24 \(WMS: 24\)/);
 
-  // Side-by-side comparison table
-  const step5Btn=Array.from(dom.window.document.querySelectorAll('button')).find((b:any)=>b.textContent?.includes('Compare Regional vs. Property Stock')) as HTMLButtonElement;
+  // Side-by-side role visibility & write governance check strictly scoped to the active SKU (never leaking unrelated SKUs)
+  const step5Btn=Array.from(dom.window.document.querySelectorAll('button')).find((b:any)=>b.textContent?.includes('Compare Role Visibility & Governance')) as HTMLButtonElement;
   assert.ok(step5Btn&&!step5Btn.disabled);
   await React.act(async()=>{step5Btn.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}));});
-  assert.match(text(),/Regional vs\. Property Stock Parity/);
-  assert.match(text(),/PROP-HK-COCKTAIL-006/);
+  assert.match(text(),/Purpose — Role Visibility & Write Governance Check \(RW-GLB-CANDLE-001\)/);
+  assert.doesNotMatch(text(),/PROP-HK-COCKTAIL-006/,'Pool comparison for RW-GLB-CANDLE-001 must not display another product SKU');
 
   await React.act(async()=>{root.render(React.createElement(IntlProvider,{locale:'en',messages:{}},React.createElement(InventoryPanel,{key:'cocktail-switch',sku:'PROP-HK-COCKTAIL-006',canManage:true,isGlobalAdmin:false,editableChannelKeys:['rw-hotel-hk'],lockRegionalToWms:true,roleLabel:'HK Property Admin (rosewood-hk)'})));});
   assert.match(text(),/Active Inventory Governance Role:/);
@@ -503,5 +503,33 @@ test('production OMS Delivery Orders table allows Regional WMS Preparing Shipmen
   assert.equal(doc.value.deliveryOrders[1].status,'Email Delivered');
   assert.equal(doc.value.deliveryOrders[1].resendCount,undefined);
   assert.match(text(),/Derived Order Status: Partially Fulfilled/);
+  assert.match(text(),/Step Audit Trail/);
+  assert.match(text(),/by Global Admin \(mc-global-admin\)|by WMS|by Braze/);
  }finally{await React.act(async()=>{root.unmount();});dom.window.close();for(const [name,descriptor]of previous)if(descriptor)Object.defineProperty(globals,name,descriptor);else delete globals[name];}
+});
+
+test('WMS Inventory Matrix and OMS Assisted Order Creator compile and render under production classic JSX runtime',()=>{
+ const wmsMatrix:any=load('wms-inventory-matrix.tsx',undefined,()=>Promise.resolve({results:[]}));
+ const dataset=wmsMatrix.buildWmsInventoryDataset(
+  [product],
+  [
+   {id:'inv-1',version:1,sku:'QA-SKU',quantityOnStock:12,availableQuantity:10,supplyChannel:{id:'ch-us',obj:{key:'rw-warehouse-us'}}},
+   {id:'inv-2',version:1,sku:'QA-SKU',quantityOnStock:6,availableQuantity:6,supplyChannel:{id:'ch-hk',obj:{key:'rw-hotel-hk'}}},
+  ],
+  [{id:'pt-1',key:'rw-general-merchandise',name:'General Merchandise'}]
+ );
+ assert.equal(dataset.matrixRows.length,1);
+ assert.equal(dataset.matrixRows[0].productName,'QA product');
+ assert.equal(dataset.matrixRows[0].totalAvailable,16);
+ assert.equal(dataset.channels.length,2);
+
+ const omsCreator=load('oms-order-creator.tsx',undefined,()=>Promise.resolve({results:[]}),{user:{id:'qa-staff',email:'qa@rosewood.test',firstName:'QA',lastName:'Staff'}});
+ const html=render(omsCreator.default,{
+  canManage:true,
+  inventoryPolicy:{isGlobalAdmin:false,activeStoreKey:'rosewood-hk',activeRoleView:'hk-property',editableChannelKeys:['rw-hotel-hk'],lockRegionalToWms:true,roleLabel:'HK Property Admin'},
+  onOrderCreated:()=>{},
+ });
+ assert.match(html,/Assisted Order Creation · Store Assortment Catalog/);
+ assert.match(html,/Filter by Category/);
+ assert.doesNotMatch(html,/[\u4e00-\u9fff]/);
 });

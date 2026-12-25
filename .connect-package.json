@@ -1,7 +1,7 @@
 {
   "generator": "rosewood-mc-connect-source-v1",
   "project": "rosewood-shop-demorosewood-shop-demo",
-  "generatedAt": "2026-12-23T02:12:29.583Z",
+  "generatedAt": "2026-12-25T03:10:23.477Z",
   "surfaces": [
     {
       "module": "oms",
@@ -43,6 +43,6 @@
       "CUSTOM_VIEW_ID": "cmw2rttr8000v01tb358hgf5l"
     }
   ],
-  "sourceFileCountPerSurface": 70,
+  "sourceFileCountPerSurface": 74,
   "specificationSha256": "7e9acc80cf4b7fd660ae48cec6b94faea9e2f48ca658bd746abfd2062b836d1c"
 }

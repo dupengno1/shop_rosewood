@@ -19,6 +19,13 @@ export type DigitalDeliveryStatus='Created'|'Pending Issuance'|'Issued'|'Email R
 export type ClickAndCollectStatus='Created'|'Acknowledged'|'Preparing Order'|'Ready for Collection'|'Goods Collected';
 export type DeliveryOrderStatus=HomeDeliveryStatus|DigitalDeliveryStatus|ClickAndCollectStatus;
 export type CustomerOrderDerivedStatus='Order Confirmed'|'Processing'|'Partially Fulfilled'|'Order Completed';
+export type DeliveryOrderStatusStep={
+  status:DeliveryOrderStatus;
+  updatedAt:string;
+  updatedBy:string;
+  trackingNumber?:string;
+  note?:string;
+};
 export type DeliveryOrderRecord={
   id:string;
   code:string;
@@ -34,6 +41,7 @@ export type DeliveryOrderRecord={
   updatedAt:string;
   updatedBy:string;
   orderVersionObserved:number;
+  statusHistory?:DeliveryOrderStatusStep[];
 };
 export const APPENDIX_A_SEQUENCES:Record<DeliveryOrderMethod,readonly DeliveryOrderStatus[]>={
   HomeDelivery:['Created','Acknowledged','Preparing Shipment','Ready for Dispatch','Shipped','In Transit','Out for Delivery','Goods Receipted'],
@@ -95,8 +103,21 @@ export function validateOmsOperations(value:unknown,orderId:string):OmsOperation
       check(['HomeDelivery','DigitalDelivery','ClickAndCollect'].includes(row.fulfilmentMethod)&&['wms','property','digital'].includes(row.fulfilmentActor),'Invalid delivery order method or actor.');
       check(APPENDIX_A_SEQUENCES[row.fulfilmentMethod].includes(row.status),'Invalid Appendix A delivery order status.');
       check(Number.isFinite(Date.parse(row.updatedAt))&&Number.isSafeInteger(row.orderVersionObserved)&&row.orderVersionObserved>0,'Invalid delivery order timestamp or version.');
-      text(row.warehouseOrLocation,'Fulfilment location',120);text(row.updatedBy,'Updated by',120);
+      text(row.warehouseOrLocation,'Fulfilment location',120);text(row.updatedBy,'Updated by',160);
       if(row.reassignedFromWarehouse!==undefined)text(row.reassignedFromWarehouse,'Original warehouse',120);
+      if(row.statusHistory!==undefined){
+        check(Array.isArray(row.statusHistory)&&row.statusHistory.length>0&&row.statusHistory.length<=200,'Invalid delivery order status history.');
+        let prevStepMs=0;
+        for(const step of row.statusHistory){
+          check(step&&APPENDIX_A_SEQUENCES[row.fulfilmentMethod].includes(step.status),'Invalid status in delivery order history.');
+          const stepMs=Date.parse(step.updatedAt);
+          check(Number.isFinite(stepMs)&&stepMs>=prevStepMs,'Invalid or out-of-order timestamp in delivery order status history.');
+          text(step.updatedBy,'History step updated by',160);
+          if(step.trackingNumber!==undefined)text(step.trackingNumber,'History tracking number',100);
+          if(step.note!==undefined)text(step.note,'History step note',240);
+          prevStepMs=stepMs;
+        }
+      }
       ids.add(row.id);codes.add(row.code);
     }
   }
@@ -240,6 +261,22 @@ export function deriveCustomerOrderStatus(deliveryOrders:DeliveryOrderRecord[]=[
   return 'Partially Fulfilled';
 }
 
+export function effectiveDeliveryOrderHistory(
+  row:Pick<DeliveryOrderRecord,'status'|'updatedAt'|'updatedBy'|'trackingNumber'|'statusHistory'>
+):DeliveryOrderStatusStep[]{
+  if(Array.isArray(row.statusHistory)&&row.statusHistory.length>0){
+    return row.statusHistory;
+  }
+  return [
+    {
+      status:row.status,
+      updatedAt:row.updatedAt,
+      updatedBy:row.updatedBy,
+      ...(row.trackingNumber&&{trackingNumber:row.trackingNumber}),
+    },
+  ];
+}
+
 export function createDeliveryOrderRecord(order:OmsOrder,data:OmsOperations,input:{id:string;code:string;fulfilmentMethod:DeliveryOrderMethod;fulfilmentActor:'wms'|'property'|'digital';fulfilmentStoreKey?:string;warehouseOrLocation:string;items:Array<{lineItemId:string;sku:string;quantity:number}>},at=new Date().toISOString()):OmsOperations{
   ensureNew(data,order,input.id);check(order.orderState!=='Cancelled','Cancelled orders cannot create delivery orders.');
   check(/^DO-[A-Z0-9-]+$/.test(input.code)&&!(data.deliveryOrders||[]).some(d=>d.code===input.code),'Invalid or duplicate DO code.');
@@ -252,6 +289,7 @@ export function createDeliveryOrderRecord(order:OmsOrder,data:OmsOperations,inpu
     status:'Created',
     items:input.items.map(i=>({lineItemId:i.lineItemId,sku:text(i.sku,'SKU',120),quantity:quantity(i.quantity)})),
     updatedAt:at,updatedBy:'commercetools',orderVersionObserved:order.version!,
+    statusHistory:[{status:'Created',updatedAt:at,updatedBy:'commercetools'}],
   };
   return validateOmsOperations({...data,deliveryOrders:[...(data.deliveryOrders||[]),row]},order.id);
 }
@@ -261,6 +299,7 @@ export type OmsDeliveryOperatorActor={
   storeKey?:string;
   allowedStoreKeys?:readonly string[];
   operatorId:string;
+  operatorLabel?:string;
 };
 
 export type OmsOrderManageFenceInput={
@@ -273,12 +312,15 @@ export type OmsOrderManageFenceInput={
 
 export function resolveOmsDeliveryOperatorActor(context:{
   operatorId?:string|null;
+  operatorLabel?:string|null;
   isProjectAdmin?:boolean;
   dataFences?:OmsOrderManageFenceInput;
   roleOverride?:'global'|'hk-property'|'munich-property'|null;
 }):OmsDeliveryOperatorActor|null{
   const cleanOperator=typeof context.operatorId==='string'?context.operatorId.trim():'';
   if(!cleanOperator)return null;
+  const cleanLabel=typeof context.operatorLabel==='string'&&context.operatorLabel.trim()?context.operatorLabel.trim().slice(0,110):undefined;
+  const extraLabel=cleanLabel?{operatorLabel:cleanLabel}:{};
   const fenceValues=context.dataFences?.store?.orders?.canManageOrders?.values;
   if(Array.isArray(fenceValues)){
     const stores=[...new Set(fenceValues.map(v=>String(v||'').trim()).filter(v=>v&&!v.toLowerCase().includes('b2b')))].sort();
@@ -290,24 +332,25 @@ export function resolveOmsDeliveryOperatorActor(context:{
         allowedStoreKeys:stores,
         ...(stores.length===1&&{storeKey:stores[0]}),
         operatorId:cleanOperator,
+        ...extraLabel,
       };
     }
     if(context.isProjectAdmin&&context.roleOverride==='hk-property'){
-      return {role:'property_admin',allowedStoreKeys:['rosewood-hk'],storeKey:'rosewood-hk',operatorId:cleanOperator};
+      return {role:'property_admin',allowedStoreKeys:['rosewood-hk'],storeKey:'rosewood-hk',operatorId:cleanOperator,...extraLabel};
     }
     if(context.isProjectAdmin&&context.roleOverride==='munich-property'){
-      return {role:'property_admin',allowedStoreKeys:['rosewood-munich'],storeKey:'rosewood-munich',operatorId:cleanOperator};
+      return {role:'property_admin',allowedStoreKeys:['rosewood-munich'],storeKey:'rosewood-munich',operatorId:cleanOperator,...extraLabel};
     }
-    return {role:'global_admin',operatorId:cleanOperator};
+    return {role:'global_admin',operatorId:cleanOperator,...extraLabel};
   }
   if(context.isProjectAdmin){
     if(context.roleOverride==='hk-property'){
-      return {role:'property_admin',allowedStoreKeys:['rosewood-hk'],storeKey:'rosewood-hk',operatorId:cleanOperator};
+      return {role:'property_admin',allowedStoreKeys:['rosewood-hk'],storeKey:'rosewood-hk',operatorId:cleanOperator,...extraLabel};
     }
     if(context.roleOverride==='munich-property'){
-      return {role:'property_admin',allowedStoreKeys:['rosewood-munich'],storeKey:'rosewood-munich',operatorId:cleanOperator};
+      return {role:'property_admin',allowedStoreKeys:['rosewood-munich'],storeKey:'rosewood-munich',operatorId:cleanOperator,...extraLabel};
     }
-    return {role:'global_admin',operatorId:cleanOperator};
+    return {role:'global_admin',operatorId:cleanOperator,...extraLabel};
   }
   // Fail-closed: non-project-admin without an explicit Store manage-orders data fence cannot assume another hotel's storeKey.
   return null;
@@ -357,7 +400,27 @@ export function bulkUpdatePropertyDeliveryOrders(
       check(Boolean(nextTracking),`Property Home Delivery ${patch.code} requires a carrier tracking number before marking ${patch.status}.`);
     }
     check(Date.parse(at)>=Date.parse(current.updatedAt),'Update timestamp precedes previous delivery order update.');
-    staged.set(current.code,{...current,status:patch.status,...(nextTracking&&{trackingNumber:nextTracking}),updatedAt:at,updatedBy:`Property Admin (${text(actor.operatorId,'Operator ID',120)})`,orderVersionObserved:order.version!});
+    const actorIdentity=text(actor.operatorLabel||actor.operatorId,'Operator ID',120);
+    const updatedBy=`Property Admin (${actorIdentity})`;
+    const priorHistory=effectiveDeliveryOrderHistory(current);
+    const nextHistory:DeliveryOrderStatusStep[]=[
+      ...priorHistory,
+      {
+        status:patch.status,
+        updatedAt:at,
+        updatedBy,
+        ...(nextTracking&&{trackingNumber:nextTracking}),
+      },
+    ];
+    staged.set(current.code,{
+      ...current,
+      status:patch.status,
+      ...(nextTracking&&{trackingNumber:nextTracking}),
+      updatedAt:at,
+      updatedBy,
+      orderVersionObserved:order.version!,
+      statusHistory:nextHistory,
+    });
   }
   const nextRows=(data.deliveryOrders||[]).map(row=>staged.get(row.code)||row);
   return validateOmsOperations({...data,deliveryOrders:nextRows},order.id);
@@ -380,10 +443,23 @@ export function advanceExternalDeliveryOrder(
     check(toIndex!==-1&&toIndex>=fromIndex,`Invalid external status transition on ${input.code}.`);
   }
   const nextTracking=input.trackingNumber?text(input.trackingNumber,'Tracking number',100):current.trackingNumber;
+  const nextResendCount=input.resend?(current.resendCount||0)+1:current.resendCount;
+  const priorHistory=effectiveDeliveryOrderHistory(current);
+  const nextHistory:DeliveryOrderStatusStep[]=[
+    ...priorHistory,
+    {
+      status:input.status,
+      updatedAt:at,
+      updatedBy:input.sourceSystem,
+      ...(nextTracking&&{trackingNumber:nextTracking}),
+      ...(input.resend&&{note:`Digital delivery email resent (#${nextResendCount})`}),
+    },
+  ];
   const updated:DeliveryOrderRecord={
     ...current,status:input.status,...(nextTracking&&{trackingNumber:nextTracking}),
-    ...(input.resend&&{resendCount:(current.resendCount||0)+1}),
+    ...(nextResendCount!==undefined&&{resendCount:nextResendCount}),
     updatedAt:at,updatedBy:input.sourceSystem,orderVersionObserved:order.version!,
+    statusHistory:nextHistory,
   };
   return validateOmsOperations({...data,deliveryOrders:(data.deliveryOrders||[]).map(row=>row.code===input.code?updated:row)},order.id);
 }
@@ -407,13 +483,26 @@ export function reallocateRegionalWmsDeliveryOrder(
   check((REGIONAL_WMS_LOCATIONS as readonly string[]).includes(input.newWarehouse),`Unsupported regional WMS warehouse: ${input.newWarehouse}.`);
   check(input.newWarehouse!==current.warehouseOrLocation,`Delivery order ${input.code} is already assigned to ${input.newWarehouse}.`);
   check(Date.parse(at)>=Date.parse(current.updatedAt),'Reallocation timestamp precedes previous delivery order update.');
+  const actorIdentity=text(actor.operatorLabel||actor.operatorId,'Operator ID',120);
+  const updatedBy=`Global Admin (${actorIdentity})`;
+  const priorHistory=effectiveDeliveryOrderHistory(current);
+  const nextHistory:DeliveryOrderStatusStep[]=[
+    ...priorHistory,
+    {
+      status:current.status,
+      updatedAt:at,
+      updatedBy,
+      note:`Warehouse reallocated from ${current.warehouseOrLocation} to ${input.newWarehouse}`,
+    },
+  ];
   const updated:DeliveryOrderRecord={
     ...current,
     warehouseOrLocation:input.newWarehouse,
     reassignedFromWarehouse:current.reassignedFromWarehouse||current.warehouseOrLocation,
     updatedAt:at,
-    updatedBy:`Global Admin (${text(actor.operatorId,'Operator ID',120)})`,
+    updatedBy,
     orderVersionObserved:order.version!,
+    statusHistory:nextHistory,
   };
   return validateOmsOperations({...data,deliveryOrders:(data.deliveryOrders||[]).map(row=>row.code===input.code?updated:row)},order.id);
 }

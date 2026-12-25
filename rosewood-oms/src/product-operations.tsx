@@ -22,6 +22,12 @@ import type {InventoryOperatorPolicy} from './inventory-adjustment';
 import {CodeBadge, KeyValueGrid, NativeLink, Notice, Section, StatusPill} from './shared';
 import {readInventoryRows} from './inventory-data';
 import {readCatalogMemberships, readProductMemberships, type Membership} from './catalog-memberships';
+import {
+  buildRosewoodProductExcelTemplate,
+  parseProductUploadBytes,
+  validateBulkProductRows,
+  type ValidatedBulkProductRow,
+} from './product-bulk-upload';
 
 export function ProductOperationsDetail({product, embedded = false}: {product: Product; embedded?: boolean}) {
   const api = useCommerceApi();
@@ -329,6 +335,13 @@ export default function ProductOperationsWorkbench({
   const [newGiftFormat, setNewGiftFormat] = useState<'digital' | 'physical'>('digital');
   const [newMethods, setNewMethods] = useState<FulfilmentMethodKey[]>(['HomeDelivery', 'ClickAndCollect']);
 
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkFileName, setBulkFileName] = useState('');
+  const [bulkPreviewRows, setBulkPreviewRows] = useState<ValidatedBulkProductRow[]>([]);
+  const [bulkResultMsg, setBulkResultMsg] = useState('');
+  const canBulkUpload = Boolean(canManage && (operatorStoreKey || inventoryPolicy?.isGlobalAdmin));
+
   async function createLocalPropertyProduct() {
     if (!operatorStoreKey || !canManage || createBusy) return;
     if (!/^[a-z0-9][a-z0-9_-]{2,127}$/.test(newKey.trim())) {
@@ -346,11 +359,16 @@ export default function ProductOperationsWorkbench({
     try {
       const [w, f = ''] = newAmount.trim().split('.');
       const centAmount = Number(w) * 100 + Number(f.padEnd(2, '0'));
-      const chPage = await api<{results: Array<{id: string; key?: string}>}>('channels?limit=100');
+      const [chPage, taxPage] = await Promise.all([
+        api<{results: Array<{id: string; key?: string}>}>('channels?limit=100'),
+        api<{results: Array<{id: string; key?: string}>}>('tax-categories?limit=20').catch(() => ({results: []})),
+      ]);
       const distKey = `rw-dist-${operatorStoreKey.replace(/^rosewood-/, '')}`;
       const supplyKey = `rw-hotel-${operatorStoreKey.replace(/^rosewood-/, '')}`;
       const distCh = (chPage.results || []).find(c => c.key === distKey);
       const supCh = (chPage.results || []).find(c => c.key === supplyKey);
+      const desiredTaxKey = newType === 'rw-gift-card' ? 'rw-zero-tax' : 'rw-standard-tax';
+      const taxCat = (taxPage.results || []).find(t => t.key === desiredTaxKey) || taxPage.results?.[0];
       const isPerishable = newType === 'rw-perishable';
       const isDigitalGift = newType === 'rw-gift-card' && newGiftFormat === 'digital';
       const qtyNum = Number(newStockOrQuota.trim() || '0');
@@ -364,16 +382,23 @@ export default function ProductOperationsWorkbench({
       const created = await api<Product>('products', {
         key: newKey.trim(),
         productType: {typeId: 'product-type', key: newType},
+        ...(taxCat?.id ? {taxCategory: {typeId: 'tax-category', id: taxCat.id}} : {}),
         name: {en: newName.trim()},
         slug: {en: newSlug.trim()},
         publish: true,
         masterVariant: {
           sku: newSku.trim(),
+          key: newSku.trim().toLowerCase(),
           prices: [
-            {
-              value: {type: 'centPrecision', currencyCode: newCurrency.trim().toUpperCase(), centAmount},
-              ...(distCh?.id ? {channel: {typeId: 'channel', id: distCh.id}} : {}),
-            },
+            {value: {type: 'centPrecision', currencyCode: newCurrency.trim().toUpperCase(), centAmount}},
+            ...(distCh?.id
+              ? [
+                  {
+                    value: {type: 'centPrecision', currencyCode: newCurrency.trim().toUpperCase(), centAmount},
+                    channel: {typeId: 'channel', id: distCh.id},
+                  },
+                ]
+              : []),
           ],
           attributes,
         },
@@ -404,6 +429,168 @@ export default function ProductOperationsWorkbench({
       setError(errorMessage(e));
     } finally {
       setCreateBusy(false);
+    }
+  }
+
+  function downloadExcelTemplate() {
+    try {
+      const rawBytes = buildRosewoodProductExcelTemplate(operatorStoreKey);
+      const safeBytes = new Uint8Array(rawBytes.length);
+      safeBytes.set(rawBytes);
+      const blob = new Blob([safeBytes], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `rosewood-${operatorStoreKey || 'global'}-product-bulk-template.xlsx`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
+
+  async function handleBulkFileSelected(file: File | null | undefined) {
+    if (!file || bulkBusy) return;
+    setBulkBusy(true);
+    setError('');
+    setBulkResultMsg('');
+    setBulkFileName(file.name);
+    setBulkPreviewRows([]);
+    try {
+      const buffer = await file.arrayBuffer();
+      const rawRows = await parseProductUploadBytes(new Uint8Array(buffer), file.name);
+      const catPage = await api<{results: Array<{id: string; key?: string}>}>('categories?limit=200').catch(() => ({results: []}));
+      const validCategoryKeys = new Set((catPage.results || []).map(c => c.key).filter((k): k is string => Boolean(k)));
+      const existingProductKeys = new Set(products.map(p => p.key).filter((k): k is string => Boolean(k)));
+      const existingSkus = new Set(
+        products.flatMap(p => {
+          const s = p.masterData?.staged;
+          const c = p.masterData?.current;
+          return [
+            ...(s ? [s.masterVariant, ...(s.variants || [])] : []),
+            ...(c ? [c.masterVariant, ...(c.variants || [])] : []),
+          ]
+            .map(v => v?.sku)
+            .filter((sku): sku is string => Boolean(sku));
+        })
+      );
+      const validated = validateBulkProductRows(rawRows, {
+        operatorStoreKey,
+        isGlobalAdmin: Boolean(inventoryPolicy?.isGlobalAdmin),
+        existingProductKeys,
+        existingSkus,
+        validCategoryKeys,
+      });
+      setBulkPreviewRows(validated);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  async function executeBulkProductImport() {
+    const validRows = bulkPreviewRows.filter(r => r.valid);
+    if (!canBulkUpload || bulkBusy || validRows.length === 0 || validRows.length !== bulkPreviewRows.length) return;
+    setBulkBusy(true);
+    setError('');
+    setBulkResultMsg('');
+    try {
+      const [chPage, taxPage, catPage] = await Promise.all([
+        api<{results: Array<{id: string; key?: string}>}>('channels?limit=100'),
+        api<{results: Array<{id: string; key?: string}>}>('tax-categories?limit=20').catch(() => ({results: []})),
+        api<{results: Array<{id: string; key?: string}>}>('categories?limit=200').catch(() => ({results: []})),
+      ]);
+      const channelByKey = new Map((chPage.results || []).filter(c => c.key).map(c => [c.key!, c.id]));
+      const taxByKey = new Map((taxPage.results || []).filter(t => t.key).map(t => [t.key!, t.id]));
+      const fallbackTaxId = taxPage.results?.[0]?.id;
+      const categoryByKey = new Map((catPage.results || []).filter(c => c.key).map(c => [c.key!, c.id]));
+
+      let createdCount = 0;
+      for (const item of validRows) {
+        const distKey = item.ownerStoreKey ? `rw-dist-${item.ownerStoreKey.replace(/^rosewood-/, '')}` : 'rw-dist-global';
+        const supplyKey = item.ownerStoreKey ? `rw-hotel-${item.ownerStoreKey.replace(/^rosewood-/, '')}` : 'rw-warehouse-asia';
+        const distChId = channelByKey.get(distKey);
+        const supChId = channelByKey.get(supplyKey);
+        const taxId = taxByKey.get(item.taxCategoryKey) || fallbackTaxId;
+        const catId = item.categoryKey ? categoryByKey.get(item.categoryKey) : undefined;
+        const isPerishable = item.productType === 'rw-perishable';
+        const isDigitalGift = item.productType === 'rw-gift-card' && item.giftCardFormat === 'digital';
+
+        const attributes: Array<Record<string, unknown>> = [
+          {name: 'productOrigin', value: item.productOrigin},
+          ...(item.ownerStoreKey ? [{name: 'ownerStoreKey', value: item.ownerStoreKey}] : []),
+          {name: 'eligibleFulfilmentMethods', value: item.fulfilmentMethods},
+          ...(isPerishable ? [{name: 'productQuota', value: item.stockOrQuota}] : []),
+          ...(item.productType === 'rw-gift-card' && item.giftCardFormat ? [{name: 'giftCardFormat', value: item.giftCardFormat}] : []),
+          ...(item.imageUrl ? [{name: 'imageUrl', value: item.imageUrl}] : []),
+        ];
+
+        const created = await api<Product>('products', {
+          key: item.productKey,
+          productType: {typeId: 'product-type', key: item.productType},
+          ...(taxId ? {taxCategory: {typeId: 'tax-category', id: taxId}} : {}),
+          ...(catId ? {categories: [{typeId: 'category', id: catId}]} : {}),
+          name: item.name,
+          slug: {en: item.slugEn},
+          ...(item.description ? {description: item.description} : {}),
+          publish: true,
+          masterVariant: {
+            sku: item.sku,
+            key: item.sku.toLowerCase(),
+            ...(item.imageUrl ? {images: [{url: item.imageUrl, dimensions: {w: 1200, h: 1200}}]} : {}),
+            prices: [
+              {value: {type: 'centPrecision', currencyCode: item.currency, centAmount: item.centAmount}},
+              ...(distChId
+                ? [
+                    {
+                      value: {type: 'centPrecision', currencyCode: item.currency, centAmount: item.centAmount},
+                      channel: {typeId: 'channel', id: distChId},
+                    },
+                  ]
+                : []),
+            ],
+            attributes,
+          },
+        });
+
+        const sel = await api<{id: string; version: number}>(`product-selections/key=${encodeURIComponent(item.targetSelectionKey)}`);
+        await api(`product-selections/key=${encodeURIComponent(item.targetSelectionKey)}`, {
+          version: sel.version,
+          actions: [
+            {
+              action: 'addProduct',
+              product: {typeId: 'product', id: created.id},
+              variantSelection: {type: 'includeOnly', skus: [item.sku]},
+            },
+          ],
+        });
+
+        if (!isPerishable && !isDigitalGift && supChId && item.stockOrQuota >= 0) {
+          await api('inventory', {
+            sku: item.sku,
+            quantityOnStock: item.stockOrQuota,
+            supplyChannel: {typeId: 'channel', id: supChId},
+          });
+        }
+        createdCount += 1;
+      }
+
+      setBulkResultMsg(
+        `Bulk upload completed: ${createdCount} product(s) created, published, linked to TaxCategory, and assigned to ${validRows[0].targetSelectionKey}.`
+      );
+      setBulkPreviewRows([]);
+      setBulkFileName('');
+      setBulkOpen(false);
+      setAttempt(n => n + 1);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBulkBusy(false);
     }
   }
 
@@ -551,6 +738,103 @@ export default function ProductOperationsWorkbench({
         Review shared, hotel and B2B product selections and available inventory by supply channel. Selection assignment does not by itself
         establish Store availability.
       </Text.Detail>
+      {canBulkUpload && (
+        <Spacings.Stack scale="s">
+          {bulkResultMsg && <ContentNotification type="success">{bulkResultMsg}</ContentNotification>}
+          <Spacings.Inline alignItems="center">
+            {!bulkOpen ? (
+              <PrimaryButton
+                label="Bulk Upload Products via Excel (.xlsx / .csv)"
+                isDisabled={loading || bulkBusy}
+                onClick={() => {
+                  setError('');
+                  setBulkOpen(true);
+                }}
+              />
+            ) : (
+              <SecondaryButton
+                label="Close Bulk Upload"
+                isDisabled={bulkBusy}
+                onClick={() => {
+                  setBulkOpen(false);
+                  setBulkPreviewRows([]);
+                  setBulkFileName('');
+                }}
+              />
+            )}
+            <SecondaryButton label="Download Rosewood Excel Template (.xlsx)" isDisabled={bulkBusy} onClick={downloadExcelTemplate} />
+          </Spacings.Inline>
+          {bulkOpen && (
+            <div style={{padding: 16, borderRadius: 8, background: '#f9fafb', border: '1px solid #d0d5dd'}}>
+              <Spacings.Stack scale="m">
+                <div style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8}}>
+                  <Text.Subheadline as="h5">Bulk Product Upload · Excel (.xlsx) &amp; CSV</Text.Subheadline>
+                  <StatusPill
+                    label={operatorStoreKey ? `Property Scope: ${operatorStoreKey} (${localPrefix}*)` : 'Global Catalog Scope (RW-GLB-*)'}
+                    tone="brand"
+                  />
+                </div>
+                <Text.Detail>
+                  Upload an Excel (.xlsx) or UTF-8 (.csv) spreadsheet using the Rosewood template columns. Every row is pre-validated for
+                  role SKU governance, Product Type attributes, Tax Category linkage, and Product Selection assignment before creation.
+                </Text.Detail>
+                <div style={{display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap'}}>
+                  <input
+                    type="file"
+                    aria-label="Upload product Excel or CSV file"
+                    accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv"
+                    disabled={bulkBusy}
+                    onChange={e => void handleBulkFileSelected(e.target.files?.[0])}
+                  />
+                  {bulkFileName && <CodeBadge>{bulkFileName}</CodeBadge>}
+                </div>
+                {bulkPreviewRows.length > 0 && (
+                  <Spacings.Stack scale="s">
+                    <ContentNotification type={bulkPreviewRows.every(r => r.valid) ? 'info' : 'warning'}>
+                      Dry-Run Validation Summary: {bulkPreviewRows.filter(r => r.valid).length} valid /{' '}
+                      {bulkPreviewRows.filter(r => !r.valid).length} blocked out of {bulkPreviewRows.length} spreadsheet row(s).
+                      {!bulkPreviewRows.every(r => r.valid) && ' Fix all blocked rows in Excel and re-upload before importing.'}
+                    </ContentNotification>
+                    <DataTable<ValidatedBulkProductRow>
+                      isCondensed
+                      rows={bulkPreviewRows}
+                      columns={[
+                        {key: 'rowNumber', label: 'Row'},
+                        {key: 'sku', label: 'SKU'},
+                        {key: 'name', label: 'Product Name'},
+                        {key: 'productType', label: 'Type'},
+                        {key: 'price', label: 'Price'},
+                        {key: 'stock', label: 'Opening Stock / Quota'},
+                        {key: 'validation', label: 'Validation Status'},
+                      ]}
+                      itemRenderer={(row, col) => {
+                        if (col.key === 'rowNumber') return row.rowNumber;
+                        if (col.key === 'sku') return <CodeBadge>{row.sku || '—'}</CodeBadge>;
+                        if (col.key === 'name') return <strong>{row.name.en || '—'}</strong>;
+                        if (col.key === 'productType') return row.productType;
+                        if (col.key === 'price') return `${row.currency} ${(row.centAmount / 100).toFixed(2)}`;
+                        if (col.key === 'stock') return row.stockOrQuota;
+                        return row.valid ? (
+                          <StatusPill label={`✓ Ready (${row.targetSelectionKey})`} tone="success" />
+                        ) : (
+                          <span style={{color: '#b42318', fontSize: 12}}>{row.errors.join(' ')}</span>
+                        );
+                      }}
+                    />
+                    <Spacings.Inline>
+                      <PrimaryButton
+                        label={bulkBusy ? 'Importing Products…' : `Create & Publish ${bulkPreviewRows.length} Product(s)`}
+                        isDisabled={bulkBusy || !bulkPreviewRows.every(r => r.valid)}
+                        onClick={() => void executeBulkProductImport()}
+                      />
+                    </Spacings.Inline>
+                  </Spacings.Stack>
+                )}
+              </Spacings.Stack>
+            </div>
+          )}
+        </Spacings.Stack>
+      )}
       {operatorStoreKey && canManage && (
         <Spacings.Stack scale="s">
           {createMsg && <ContentNotification type="success">{createMsg}</ContentNotification>}

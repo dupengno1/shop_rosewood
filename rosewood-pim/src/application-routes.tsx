@@ -27,6 +27,8 @@ import {
 } from './inventory-adjustment';
 import QualityWorkbench from './quality-workbench';
 import WmsWorkflows from './wms-workflows';
+import WmsInventoryMatrix from './wms-inventory-matrix';
+import OmsOrderCreator from './oms-order-creator';
 import ProductOperationsWorkbench from './product-operations';
 import SalesDashboardPanel from './sales-dashboard-panel';
 import type {QualityScan} from './quality-scan';
@@ -51,6 +53,7 @@ import {
   WORK_QUEUES,
   workQueue,
   wmsViewHashState,
+  omsViewHashState,
   type ApplicationModule,
   type OrderListRow,
   type ProductListRow,
@@ -469,6 +472,22 @@ function ApplicationWorkspace({
     ) : null;
 
   const pimView = query.get('view') === 'quality' ? 'quality' : 'list';
+  const omsView = query.get('view') === 'create' ? 'create' : 'queue';
+  const omsTabs =
+    module === 'oms' ? (
+      <SubNavTabs
+        label="OMS Workspace Views"
+        value={omsView}
+        options={[
+          {value: 'queue', label: 'Order Fulfilment Queue'},
+          {value: 'create', label: 'Create Order (Store Catalog)'},
+        ]}
+        onChange={view => {
+          const next = omsViewHashState(location, view);
+          history.push(hashLocation(location.pathname, next));
+        }}
+      />
+    ) : null;
   const pimTabs =
     module === 'pim' ? (
       <SubNavTabs
@@ -533,9 +552,22 @@ function ApplicationWorkspace({
     return (
       <Spacings.Stack scale="l">
         {wmsTabs}
+        {omsTabs}
         {pimTabs}
         {module === 'pim' && pimView === 'quality' ? (
           <QualityWorkbench canManage={canManage} onSelect={select} snapshot={qualitySnapshot} onSnapshot={setQualitySnapshot} />
+        ) : module === 'wms' && wmsView === 'inventory' ? (
+          <WmsInventoryMatrix onSelect={select} />
+        ) : module === 'oms' && omsView === 'create' ? (
+          <OmsOrderCreator
+            canManage={canManage}
+            inventoryPolicy={inventoryPolicy}
+            onOrderCreated={orderId => {
+              const next = new URLSearchParams();
+              next.set('record', orderId);
+              history.push(hashLocation(location.pathname, next));
+            }}
+          />
         ) : (
           <ResourceList module={module} onSelect={select} />
         )}

@@ -67,7 +67,13 @@ export function listHashState(location: ApplicationLocationState,module?:Applica
   if (current.get('q')) next.set('q', current.get('q')!);
   if (current.get('filter')) next.set('filter', current.get('filter')!);
   const view=current.get('view');
-  if(view&&((view==='quality'&&module!=='wms'&&module!=='oms')||(['transfer','count','products'].includes(view)&&module!=='pim'&&module!=='oms')))next.set('view',view);
+  if(
+    view&&(
+      (view==='quality'&&module!=='wms'&&module!=='oms')||
+      (['transfer','count','products'].includes(view)&&module!=='pim'&&module!=='oms')||
+      (view==='create'&&module==='oms')
+    )
+  )next.set('view',view);
   if(module==='pim'||!module&&view==='quality'){
     const quality=qualityViewState(location);
     if(quality.report)next.set('report',quality.report);
@@ -87,6 +93,13 @@ export function wmsViewHashState(location:ApplicationLocationState,view:'invento
   if(view==='inventory')next.delete('view');else next.set('view',view);
   // Document types and their status filters cannot carry across workflow tabs.
   next.delete('wmsDocument');next.delete('wmsStatus');
+  return next;
+}
+
+export function omsViewHashState(location:ApplicationLocationState,view:'queue'|'create'):URLSearchParams{
+  const next=listHashState(location,'oms');
+  next.delete('record');
+  if(view==='queue')next.delete('view');else next.set('view','create');
   return next;
 }
 

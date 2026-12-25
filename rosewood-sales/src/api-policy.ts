@@ -1,8 +1,26 @@
 const containers=new Set(['rw-mc-wms-operations','rw-mc-oms-operations','rw-mc-pim-reports','rw-mc-inventory-audit-log']);
 const quotaContainer='rw-perishable-quota-ledger';
 const quotaKeyPattern=/^[A-Za-z0-9_-]{3,160}$/;
-const hotelSelectionWritePath=/^product-selections\/key=rosewood-(hk|munich|london)-(curated|local)$/;
+const hotelSelectionWritePath=/^product-selections\/key=(rosewood-(hk|munich|london)-(curated|local)|rosewood-global-catalog)$/;
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function validAssistedOrderCartDraft(payload:unknown):boolean {
+  if(!payload||typeof payload!=='object'||Array.isArray(payload))return false;
+  const body=payload as Record<string,unknown>;
+  if(typeof body.currency!=='string'||!/^[A-Z]{3}$/.test(body.currency))return false;
+  if(typeof body.country!=='string'||!/^[A-Z]{2}$/.test(body.country))return false;
+  if(!Array.isArray(body.lineItems)||body.lineItems.length<1||body.lineItems.length>50)return false;
+  if(!body.shippingAddress||typeof body.shippingAddress!=='object'||Array.isArray(body.shippingAddress))return false;
+  const allowedKeys=new Set(['currency','country','customerEmail','store','taxMode','inventoryMode','shippingAddress','billingAddress','lineItems','deleteDaysAfterLastModification','locale']);
+  if(Object.keys(body).some(k=>!allowedKeys.has(k)))return false;
+  return body.lineItems.every(item=>{
+    if(!item||typeof item!=='object'||Array.isArray(item))return false;
+    const line=item as Record<string,unknown>;
+    const lineKeys=Object.keys(line);
+    if(lineKeys.some(k=>!['sku','quantity','distributionChannel','supplyChannel'].includes(k)))return false;
+    return typeof line.sku==='string'&&line.sku.trim().length>0&&Number.isSafeInteger(line.quantity)&&Number(line.quantity)>0;
+  });
+}
 
 function validHotelSelectionMutation(payload:unknown):boolean {
   if(!payload||typeof payload!=='object'||Array.isArray(payload))return false;
@@ -29,9 +47,12 @@ export function validateCommerceRequest(path:string,payload?:unknown):void {
   if(/^channels(\/|$)/.test(pathname)&&payload===undefined)return;
   if(/^customer-groups(\/|$)/.test(pathname)&&payload===undefined)return;
   if(/^product-types(\/|$)/.test(pathname)&&payload===undefined)return;
+  if(/^categories(\/|$)/.test(pathname)&&payload===undefined)return;
+  if(/^tax-categories(\/|$)/.test(pathname)&&payload===undefined)return;
   if(/^product-discounts(\/|$)/.test(pathname)&&payload===undefined)return;
   if(/^product-selections(\/|$)/.test(pathname)&&payload===undefined)return;
   if(hotelSelectionWritePath.test(pathname)&&validHotelSelectionMutation(payload))return;
+  if(pathname==='carts'&&validAssistedOrderCartDraft(payload))return;
   if(payload===undefined&&pathname.startsWith('carts/')){
     const parts=pathname.split('/'),query=new URLSearchParams(path.slice(pathname.length+1));
     // Only the source Cart of an opened order is read by the caller. No Cart

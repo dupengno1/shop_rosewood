@@ -192,45 +192,32 @@ export default function InventoryPanel({
   }
 
   async function loadPoolComparison() {
-    if (busy || loading) return;
+    if (busy || loading || !effectiveSku) return;
     setBusy(true);
     setError('');
     try {
-      const [candleRows, cocktailRows] = await Promise.all([
-        readInventoryRows(api, {kind: 'sku', sku: 'RW-GLB-CANDLE-001'}),
-        readInventoryRows(api, {kind: 'sku', sku: 'PROP-HK-COCKTAIL-006'}),
-      ]);
-      const combined: PoolComparisonRow[] = [
-        ...candleRows
-          .filter(r => ['rw-warehouse-asia', 'rw-warehouse-eu', 'rw-warehouse-us'].includes(r.supplyChannel?.obj?.key || ''))
-          .map(r => {
-            const ch = r.supplyChannel?.obj?.key || r.id;
-            return {
-              id: `glb-${r.id}`,
-              sku: r.sku,
-              channel: ch,
-              warehouseLabel: warehouseName(r.supplyChannel),
-              poolType: 'Regional WMS Pool',
-              globalAdminQty: r.quantityOnStock,
-              hkPropertyAdminQty: r.quantityOnStock,
-              parity: '✓ Identical (Shared Regional Pool)',
-              governance: 'WMS Sync Managed (Manual Read-Only)',
-            };
-          }),
-        ...cocktailRows
-          .filter(r => (r.supplyChannel?.obj?.key || '') === 'rw-hotel-hk')
-          .map(r => ({
-            id: `hk-${r.id}`,
-            sku: r.sku,
-            channel: 'rw-hotel-hk',
-            warehouseLabel: warehouseName(r.supplyChannel),
-            poolType: 'HK Hotel Local Storeroom',
-            globalAdminQty: r.quantityOnStock,
-            hkPropertyAdminQty: r.quantityOnStock,
-            parity: '✓ HK-Exclusive Local Pool',
-            governance: 'HK Property Admin Editable · Global Admin Read-Only',
-          })),
-      ];
+      const targetRows =
+        entryId !== undefined
+          ? await readInventoryRows(api, {kind: 'sku', sku: effectiveSku})
+          : rows;
+      const combined: PoolComparisonRow[] = targetRows.map(r => {
+        const ch = r.supplyChannel?.obj?.key || r.supplyChannel?.id || r.id;
+        const friendly = warehouseName(r.supplyChannel);
+        const isRegional = ['rw-warehouse-asia', 'rw-warehouse-eu', 'rw-warehouse-us'].includes(ch);
+        return {
+          id: `pool-${r.id}`,
+          sku: r.sku || effectiveSku,
+          channel: ch,
+          warehouseLabel: friendly,
+          poolType: isRegional ? 'Regional WMS Shared Pool' : 'Property Local Storeroom',
+          globalAdminQty: r.quantityOnStock,
+          hkPropertyAdminQty: r.quantityOnStock,
+          parity: isRegional ? '✓ Identical (Shared Regional Pool)' : `✓ Property-Scoped (${ch})`,
+          governance: isRegional
+            ? 'WMS Sync Managed (Manual Read-Only)'
+            : `${friendly} Property Admin Editable · Global Admin Read-Only`,
+        };
+      });
       setPoolComparisons(combined);
     } catch (e) {
       setError(errorMessage(e));
@@ -244,6 +231,7 @@ export default function InventoryPanel({
     setError('');
     setRows([]);
     setWorkflowBlocks({});
+    setPoolComparisons(null);
     setEntry(undefined);
     setPreview(undefined);
     try {
@@ -476,10 +464,10 @@ export default function InventoryPanel({
             onClick={() => void resetRegionalDemoBaseline()}
           />
         )}
-        {!perishableQuotaMeta && (
+        {!perishableQuotaMeta && rows.length > 0 && (
           <SecondaryButton
-            label="Compare Regional vs. Property Stock"
-            isDisabled={busy || loading}
+            label="Compare Role Visibility & Governance"
+            isDisabled={busy || loading || !effectiveSku}
             onClick={() => void loadPoolComparison()}
           />
         )}
@@ -492,8 +480,9 @@ export default function InventoryPanel({
         <div style={{padding: '14px 16px', background: '#f9fafb', border: '1px solid #eaecf0', borderRadius: 8}}>
           <Spacings.Stack scale="s">
             <ContentNotification type="info">
-              Regional vs. Property Stock Parity: Global Admin and Property Admins observe identical quantities across all three regional
-              WMS warehouses (Asia, EMEA, Americas), while hotel-exclusive items draw solely from their property storeroom.
+              Purpose — Role Visibility &amp; Write Governance Check ({effectiveSku}): Verifies how Global Admin and Property Admin roles
+              observe and govern this specific SKU. Shared regional WMS pools (Asia, EMEA, Americas) display identical quantities across
+              roles and update via WMS Sync only, whereas property-exclusive hotel storerooms are editable solely by their owning hotel.
             </ContentNotification>
             <DataTable<PoolComparisonRow>
               isCondensed
@@ -502,8 +491,8 @@ export default function InventoryPanel({
                 {key: 'sku', label: 'SKU'},
                 {key: 'channel', label: 'Warehouse / Supply Channel'},
                 {key: 'poolType', label: 'Inventory Pool'},
-                {key: 'globalAdminQty', label: 'Global Admin'},
-                {key: 'hkPropertyAdminQty', label: 'HK Property Admin'},
+                {key: 'globalAdminQty', label: 'Global Admin View'},
+                {key: 'hkPropertyAdminQty', label: 'Property Admin View'},
                 {key: 'parity', label: 'Role Parity'},
                 {key: 'governance', label: 'Write Governance'},
               ]}

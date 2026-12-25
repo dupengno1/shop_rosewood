@@ -23,6 +23,11 @@ test('catalog membership lookup is read-only and does not grant product selectio
  assert.throws(()=>validateCommerceRequest('product-selections/key=rosewood-global-shared',{version:1,actions:[{action:'addProduct',product:{typeId:'product',id:key}}]}));
  assert.doesNotThrow(()=>validateCommerceRequest('product-selections/key=rosewood-hk-curated',{version:1,actions:[{action:'addProduct',product:{typeId:'product',id:key}}]}));
  assert.doesNotThrow(()=>validateCommerceRequest('product-selections/key=rosewood-hk-local',{version:1,actions:[{action:'removeProduct',product:{typeId:'product',id:key}}]}));
+ assert.doesNotThrow(()=>validateCommerceRequest('product-selections/key=rosewood-global-catalog',{version:1,actions:[{action:'addProduct',product:{typeId:'product',id:key}}]}));
+ assert.doesNotThrow(()=>validateCommerceRequest('categories?limit=100'));
+ assert.throws(()=>validateCommerceRequest('categories',{key:'illegal-write'}));
+ assert.doesNotThrow(()=>validateCommerceRequest('tax-categories?limit=20'));
+ assert.throws(()=>validateCommerceRequest('tax-categories',{key:'illegal-write'}));
  assert.doesNotThrow(()=>validateCommerceRequest('customer-groups?limit=100'));
  assert.throws(()=>validateCommerceRequest('customer-groups',{key:'new'}));
  assert.doesNotThrow(()=>validateCommerceRequest('custom-objects/rw-perishable-quota-ledger/PROP-HK-CAKE-007_2026-12-22'));
@@ -43,4 +48,12 @@ test('Store-fenced order queries and Store directory lookups are read-only',()=>
  assert.throws(()=>validateCommerceRequest('in-store/key=rosewood-hk/orders',{version:1,actions:[]}));
  assert.throws(()=>validateCommerceRequest('in-store/key=../orders?limit=10'));
  assert.throws(()=>validateCommerceRequest('stores',{key:'new-store'}));
+ assert.doesNotThrow(()=>validateCommerceRequest('carts',{
+   currency:'HKD',country:'HK',taxMode:'Platform',inventoryMode:'None',
+   store:{typeId:'store',key:'rosewood-hk'},customerEmail:'staff@rosewood.test',
+   shippingAddress:{country:'HK',firstName:'Rosewood',lastName:'Guest'},
+   lineItems:[{sku:'RW-GLB-CANDLE-001',quantity:1}],
+ }));
+ assert.throws(()=>validateCommerceRequest('carts',{currency:'HKD',country:'HK',lineItems:[],shippingAddress:{country:'HK'}}));
+ assert.throws(()=>validateCommerceRequest('carts',{currency:'HKD',country:'HK',lineItems:[{sku:'RW-GLB-CANDLE-001',quantity:1}],shippingAddress:{country:'HK'},unexpectedField:true}));
 });

@@ -371,4 +371,10 @@ test('Req 005 & 011: reallocateRegionalWmsDeliveryOrder allows Global Admin pre-
  // Once preparation begins, warehouse reallocation is locked
  ops=advanceExternalDeliveryOrder(o,ops,{code:'DO-401',sourceSystem:'WMS',status:'Preparing Shipment'},time);
  assert.throws(()=>reallocateRegionalWmsDeliveryOrder(o,ops,{role:'global_admin',operatorId:'global-ops'},{code:'DO-401',newWarehouse:'rw-warehouse-us'},time),/before warehouse preparation begins/);
+ assert.equal(ops.deliveryOrders![0].statusHistory?.length,3);
+ assert.deepEqual(ops.deliveryOrders![0].statusHistory?.map(s=>[s.status,s.updatedBy]),[
+  ['Created','commercetools'],
+  ['Created','Global Admin (global-ops)'],
+  ['Preparing Shipment','WMS'],
+ ]);
 });
