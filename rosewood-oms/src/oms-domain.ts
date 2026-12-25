@@ -2,7 +2,16 @@ import {fulfillmentLines,type OrderResource,type OrderLine} from './domain';
 
 export const OMS_CONTAINER='rw-mc-oms-operations';
 type ReturnItem={id?:string;key?:string;lineItemId?:string;customLineItemId?:string;quantity:number;shipmentState?:string;paymentState?:string};
-export type OmsOrder=OrderResource&{id:string;shipmentState?:string;inventoryMode?:string;totalPrice?:{centAmount:number;currencyCode:string;fractionDigits?:number};returnInfo?:Array<{items:ReturnItem[]}>};
+export type OmsOrder=OrderResource&{
+  id:string;
+  country?:string;
+  shippingAddress?:{country?:string;state?:string;city?:string;firstName?:string;lastName?:string};
+  store?:{key?:string;id?:string;obj?:{key?:string}};
+  shipmentState?:string;
+  inventoryMode?:string;
+  totalPrice?:{centAmount:number;currencyCode:string;fractionDigits?:number};
+  returnInfo?:Array<{items:ReturnItem[]}>;
+};
 export type OmsInventory={id:string;version:number;sku:string;quantityOnStock:number;availableQuantity:number;supplyChannel?:{id:string;obj?:{key?:string;roles?:string[];name?:Record<string,string>}}};
 export type Approval={status:'pending'|'approved'|'rejected';reviewedAt?:string;reason?:string};
 type RequestBase={id:string;createdAt:string;orderVersionObserved:number;approval?:Approval};
@@ -370,7 +379,7 @@ export function bulkUpdatePropertyDeliveryOrders(
   order:OmsOrder,
   data:OmsOperations,
   actor:OmsDeliveryOperatorActor,
-  updates:Array<{code:string;status:DeliveryOrderStatus;trackingNumber?:string}>,
+  updates:Array<{code:string;status:DeliveryOrderStatus;trackingNumber?:string;note?:string}>,
   at=new Date().toISOString()
 ):OmsOperations{
   validateOmsOperations(data,order.id);
@@ -396,6 +405,7 @@ export function bulkUpdatePropertyDeliveryOrders(
     const fromIndex=sequence.indexOf(current.status),toIndex=sequence.indexOf(patch.status);
     check(toIndex!==-1&&toIndex>fromIndex,`Invalid Appendix A ${current.fulfilmentMethod} transition on ${patch.code}: ${current.status} -> ${patch.status}.`);
     const nextTracking=patch.trackingNumber?text(patch.trackingNumber,'Tracking number',100):current.trackingNumber;
+    const cleanNote=typeof patch.note==='string'&&patch.note.trim()?text(patch.note,'Status note',240):undefined;
     if(current.fulfilmentMethod==='HomeDelivery'&&toIndex>=sequence.indexOf('Shipped')){
       check(Boolean(nextTracking),`Property Home Delivery ${patch.code} requires a carrier tracking number before marking ${patch.status}.`);
     }
@@ -410,6 +420,7 @@ export function bulkUpdatePropertyDeliveryOrders(
         updatedAt:at,
         updatedBy,
         ...(nextTracking&&{trackingNumber:nextTracking}),
+        ...(cleanNote&&{note:cleanNote}),
       },
     ];
     staged.set(current.code,{
@@ -429,7 +440,7 @@ export function bulkUpdatePropertyDeliveryOrders(
 export function advanceExternalDeliveryOrder(
   order:OmsOrder,
   data:OmsOperations,
-  input:{code:string;sourceSystem:'WMS'|'Givex'|'Braze'|'commercetools';status:DeliveryOrderStatus;trackingNumber?:string;resend?:boolean},
+  input:{code:string;sourceSystem:'WMS'|'Givex'|'Braze'|'commercetools';status:DeliveryOrderStatus;trackingNumber?:string;resend?:boolean;note?:string},
   at=new Date().toISOString()
 ):OmsOperations{
   validateOmsOperations(data,order.id);
@@ -444,6 +455,10 @@ export function advanceExternalDeliveryOrder(
   }
   const nextTracking=input.trackingNumber?text(input.trackingNumber,'Tracking number',100):current.trackingNumber;
   const nextResendCount=input.resend?(current.resendCount||0)+1:current.resendCount;
+  const cleanNote=typeof input.note==='string'&&input.note.trim()?text(input.note,'Status note',240):undefined;
+  const resolvedNote=input.resend
+    ? `Digital delivery email resent (#${nextResendCount})${cleanNote?` · ${cleanNote}`:''}`
+    : cleanNote;
   const priorHistory=effectiveDeliveryOrderHistory(current);
   const nextHistory:DeliveryOrderStatusStep[]=[
     ...priorHistory,
@@ -452,7 +467,7 @@ export function advanceExternalDeliveryOrder(
       updatedAt:at,
       updatedBy:input.sourceSystem,
       ...(nextTracking&&{trackingNumber:nextTracking}),
-      ...(input.resend&&{note:`Digital delivery email resent (#${nextResendCount})`}),
+      ...(resolvedNote&&{note:resolvedNote}),
     },
   ];
   const updated:DeliveryOrderRecord={
@@ -465,6 +480,156 @@ export function advanceExternalDeliveryOrder(
 }
 
 export const REGIONAL_WMS_LOCATIONS=['rw-warehouse-asia','rw-warehouse-eu','rw-warehouse-us'] as const;
+
+function extractAttrStringKey(attrs:Array<{name:string;value?:unknown}>|undefined,name:string):string{
+  const raw=attrs?.find(a=>a.name===name)?.value;
+  if(typeof raw==='string')return raw.trim();
+  if(raw&&typeof raw==='object'&&typeof (raw as {key?:unknown}).key==='string')return String((raw as {key:string}).key).trim();
+  return '';
+}
+
+function extractAttrMethodKeys(attrs:Array<{name:string;value?:unknown}>|undefined):DeliveryOrderMethod[]{
+  const raw=attrs?.find(a=>a.name==='eligibleFulfilmentMethods')?.value;
+  if(!Array.isArray(raw))return [];
+  const valid:DeliveryOrderMethod[]=[];
+  for(const item of raw){
+    const key=typeof item==='string'?item:item&&typeof item==='object'&&typeof (item as {key?:unknown}).key==='string'?(item as {key:string}).key:'';
+    if((key==='HomeDelivery'||key==='ClickAndCollect'||key==='DigitalDelivery')&&!valid.includes(key))valid.push(key);
+  }
+  return valid;
+}
+
+function inferRegionalWarehouseForCountry(country?:string):string{
+  const iso=String(country||'').trim().toUpperCase();
+  if(['HK','MO','TW','CN','SG','JP','KR','TH','MY','AU','NZ'].includes(iso))return 'rw-warehouse-asia';
+  if(['DE','GB','FR','IT','ES','CH','AT','NL','AE'].includes(iso))return 'rw-warehouse-eu';
+  return 'rw-warehouse-us';
+}
+
+export function initializeDeliveryOrdersFromNativeOrder(
+  order:OmsOrder,
+  data:OmsOperations,
+  actor:OmsDeliveryOperatorActor,
+  at=new Date().toISOString(),
+  idFactory:()=>string=()=>globalThis.crypto.randomUUID()
+):OmsOperations{
+  validateOmsOperations(data,order.id);
+  check(order.orderState!=='Cancelled','Cancelled orders cannot initialize delivery orders.');
+  check(!data.deliveryOrders||data.deliveryOrders.length===0,'Split Delivery Orders are already initialized on this order.');
+  check(actor&&['property_admin','global_admin'].includes(actor.role),'Authenticated delivery order operator role is required.');
+  const validLines=(order.lineItems||[]).filter((li):li is OrderLine&{id:string}=>Boolean(li&&typeof li.id==='string'&&uuid.test(li.id)));
+  check(validLines.length>0,'This order has no standard line items to split into Delivery Orders.');
+
+  const actorIdentity=text(actor.operatorLabel||actor.operatorId,'Operator ID',120);
+  const roleTitle=actor.role==='property_admin'?'Property Admin':'Global Admin';
+  const actorDisplay=`${roleTitle} (${actorIdentity})`;
+  const orderStoreKey=order.store?.key||order.store?.obj?.key||'';
+  const shippingCountry=order.shippingAddress?.country||order.country||'';
+  const defaultRegionalWh=inferRegionalWarehouseForCountry(shippingCountry||(orderStoreKey==='rosewood-hk'?'HK':orderStoreKey==='rosewood-munich'?'DE':'US'));
+
+  type SplitGroup={
+    fulfilmentMethod:DeliveryOrderMethod;
+    fulfilmentActor:'wms'|'property'|'digital';
+    fulfilmentStoreKey?:string;
+    warehouseOrLocation:string;
+    initialStatus:DeliveryOrderStatus;
+    items:Array<{lineItemId:string;sku:string;quantity:number}>;
+  };
+  const groups=new Map<string,SplitGroup>();
+
+  for(const line of validLines){
+    const rawSku=String(line.variant?.sku||'').trim();
+    const sku=rawSku||`ITEM-${line.id.slice(0,8).toUpperCase()}`;
+    const attrs=line.variant?.attributes as Array<{name:string;value?:unknown}>|undefined;
+    const giftFormat=extractAttrStringKey(attrs,'giftCardFormat').toLowerCase();
+    const origin=extractAttrStringKey(attrs,'productOrigin').toLowerCase();
+    const methods=extractAttrMethodKeys(attrs);
+    const sc=line.supplyChannel as {key?:string;obj?:{key?:string}}|undefined;
+    const lineSupplyKey=String(sc?.obj?.key||sc?.key||'').trim();
+
+    const isDigital=
+      giftFormat==='digital'||
+      (methods.length===1&&methods[0]==='DigitalDelivery')||
+      (!giftFormat&&/EGIFT|SPA-002|VOUCHER/i.test(sku));
+    const isPropertySku=/^PROP-(HK|MUC|LDN)-/i.test(sku);
+    const isClickCollectOnly=methods.length===1&&methods[0]==='ClickAndCollect';
+    const isPropertyChannel=lineSupplyKey.startsWith('rw-hotel-')||lineSupplyKey.startsWith('hotel-');
+
+    let method:DeliveryOrderMethod='HomeDelivery';
+    let fulfilmentActor:'wms'|'property'|'digital'='wms';
+    let fulfilmentStoreKey:string|undefined;
+    let warehouseOrLocation=defaultRegionalWh;
+    let initialStatus:DeliveryOrderStatus='Created';
+
+    if(isDigital){
+      method='DigitalDelivery';
+      fulfilmentActor='digital';
+      warehouseOrLocation='givex-braze';
+      initialStatus='Email Requested';
+    }else if(isPropertySku||origin==='property'||isClickCollectOnly||isPropertyChannel){
+      fulfilmentActor='property';
+      const isMunich=/^PROP-MUC-/i.test(sku)||lineSupplyKey.includes('munich')||orderStoreKey==='rosewood-munich';
+      fulfilmentStoreKey=isMunich?'rosewood-munich':'rosewood-hk';
+      warehouseOrLocation=isPropertyChannel?lineSupplyKey:(isMunich?'rw-hotel-munich':'rw-hotel-hk');
+      method=isClickCollectOnly?'ClickAndCollect':'HomeDelivery';
+      initialStatus='Created';
+    }else{
+      fulfilmentActor='wms';
+      method='HomeDelivery';
+      warehouseOrLocation=(REGIONAL_WMS_LOCATIONS as readonly string[]).includes(lineSupplyKey)?lineSupplyKey:defaultRegionalWh;
+      initialStatus='Created';
+    }
+
+    const groupKey=`${method}::${warehouseOrLocation}`;
+    if(!groups.has(groupKey)){
+      groups.set(groupKey,{
+        fulfilmentMethod:method,
+        fulfilmentActor,
+        ...(fulfilmentStoreKey&&{fulfilmentStoreKey}),
+        warehouseOrLocation,
+        initialStatus,
+        items:[],
+      });
+    }
+    groups.get(groupKey)!.items.push({
+      lineItemId:line.id,
+      sku,
+      quantity:quantity(line.quantity),
+    });
+  }
+
+  const deliveryOrders:DeliveryOrderRecord[]=[...groups.values()].map((g,idx)=>{
+    const code=`DO-${101+idx}`;
+    const initNote='Initialized from native Merchant Center order';
+    const history:DeliveryOrderStatusStep[]=
+      g.fulfilmentMethod==='DigitalDelivery'&&g.initialStatus==='Email Requested'
+        ? [
+            {status:'Created',updatedAt:at,updatedBy:actorDisplay,note:initNote},
+            {status:'Pending Issuance',updatedAt:at,updatedBy:'commercetools'},
+            {status:'Issued',updatedAt:at,updatedBy:'Givex'},
+            {status:'Email Requested',updatedAt:at,updatedBy:'commercetools'},
+          ]
+        : [{status:'Created',updatedAt:at,updatedBy:actorDisplay,note:initNote}];
+    const newId=idFactory();
+    check(uuid.test(newId),'Generated Delivery Order identifier is invalid.');
+    return {
+      id:newId,
+      code,
+      fulfilmentMethod:g.fulfilmentMethod,
+      fulfilmentActor:g.fulfilmentActor,
+      ...(g.fulfilmentStoreKey&&{fulfilmentStoreKey:g.fulfilmentStoreKey}),
+      warehouseOrLocation:g.warehouseOrLocation,
+      status:g.initialStatus,
+      items:g.items,
+      updatedAt:at,
+      updatedBy:actorDisplay,
+      orderVersionObserved:order.version!,
+      statusHistory:history,
+    };
+  });
+
+  return validateOmsOperations({...data,deliveryOrders},order.id);
+}
 
 export function reallocateRegionalWmsDeliveryOrder(
   order:OmsOrder,

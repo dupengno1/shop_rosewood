@@ -14,7 +14,18 @@ export const warehouseNames:Record<string,string>={
   'rw-hotel-hk':'Hong Kong Hotel Storeroom','hotel-hk':'Hong Kong Hotel Storeroom',
   'rw-hotel-munich':'Munich Hotel Storeroom','hotel-munich':'Munich Hotel Storeroom',
   'rw-hotel-london':'London Hotel Storeroom','hotel-london':'London Hotel Storeroom',
+  'rw-hotel-us':'US Property Storeroom (Legacy)','hotel-us':'US Property Storeroom (Legacy)',
+  'rw-hotel-eu':'EU Property Storeroom (Legacy)','hotel-eu':'EU Property Storeroom (Legacy)',
+  'rw-hotel-gb':'UK Property Storeroom (Legacy)','hotel-gb':'UK Property Storeroom (Legacy)',
 };
+export const TARGET_OPERATING_CHANNELS=new Set<string>([
+  'rw-warehouse-us',
+  'rw-warehouse-eu',
+  'rw-warehouse-asia',
+  'rw-hotel-hk',
+  'rw-hotel-munich',
+  'rw-hotel-london',
+]);
 export const warehouseName=(channel?:Channel):string=>{
   if(!channel)return 'Unassigned warehouse';
   const key=channel.obj?.key||channel.key;

@@ -18,7 +18,7 @@ import {CodeBadge,KpiStrip,Notice,Section,StatusPill,SubNavTabs} from './shared'
 import {OMS_CONTAINER,emptyOmsOperations,validateOmsOperations,createAllocation,cancelAllocation,lineInventoryContext,
   createReturnRequest,prepareReturnReceipt,reconcileReturnReceipt,releaseRejectedReceipt,refundBudget,createRefundRequest,
   cancelReturnRequest,cancelRefundRequest,returnCapacity,reviewOmsRequest,updateConsignment,consignmentTransitions,recordDigitalFulfilment,currentDigitalFulfilment,
-  APPENDIX_A_SEQUENCES,APPENDIX_A_TERMINAL,REGIONAL_WMS_LOCATIONS,deriveCustomerOrderStatus,deriveNativeOrderSyncActions,bulkUpdatePropertyDeliveryOrders,advanceExternalDeliveryOrder,reallocateRegionalWmsDeliveryOrder,
+  APPENDIX_A_SEQUENCES,APPENDIX_A_TERMINAL,REGIONAL_WMS_LOCATIONS,deriveCustomerOrderStatus,deriveNativeOrderSyncActions,bulkUpdatePropertyDeliveryOrders,advanceExternalDeliveryOrder,reallocateRegionalWmsDeliveryOrder,initializeDeliveryOrdersFromNativeOrder,
   effectiveDeliveryOrderHistory,resolveOmsDeliveryOperatorActor,canActorManagePropertyDeliveryOrder,type OmsOrderManageFenceInput,
   type DeliveryOrderStatus,type DigitalFulfilmentRecord,type ConsignmentRecord,
   type OmsOrder,type OmsOperations,type OmsInventory} from './oms-domain';
@@ -72,7 +72,7 @@ export default function OrderOperations({order:initialOrder,canManage,roleOverri
   const [reservationObservation,setReservationObservation]=useState<ReservationObservation>({}),[reservationClock,setReservationClock]=useState(Date.now());
   const [cancellationReasons,setCancellationReasons]=useState<Record<string,string>>({});
   const [statusReasons,setStatusReasons]=useState<Record<string,string>>({}),[nextStatuses,setNextStatuses]=useState<Record<string,ConsignmentRecord['status']>>({}),[approvalReasons,setApprovalReasons]=useState<Record<string,string>>({});
-  const [selectedDoCodes,setSelectedDoCodes]=useState<Record<string,boolean>>({}),[bulkDoStatus,setBulkDoStatus]=useState<string>('Acknowledged'),[doTrackingNumbers,setDoTrackingNumbers]=useState<Record<string,string>>({}),[wmsTargetStatuses,setWmsTargetStatuses]=useState<Record<string,DeliveryOrderStatus>>({});
+  const [selectedDoCodes,setSelectedDoCodes]=useState<Record<string,boolean>>({}),[bulkDoStatus,setBulkDoStatus]=useState<string>('Acknowledged'),[doUpdateNote,setDoUpdateNote]=useState(''),[doTrackingNumbers,setDoTrackingNumbers]=useState<Record<string,string>>({}),[wmsTargetStatuses,setWmsTargetStatuses]=useState<Record<string,DeliveryOrderStatus>>({});
   const [workflowTab,setWorkflowTab]=useState<OmsWorkflowTab>('all'),[reallocateTargets,setReallocateTargets]=useState<Record<string,string>>({});
   const data=document?.value||emptyOmsOperations(initialOrder.id);
   const clearPreview=()=>setPreview(undefined);
@@ -179,7 +179,7 @@ export default function OrderOperations({order:initialOrder,canManage,roleOverri
         }
         setOrder(latestOrder);
         setMessage(chosen.marker.collection==='digitalFulfilment'?'Digital fulfilment record saved with its operator and item snapshot. No email, gift card, payment or native shipment was executed.':chosen.marker.status==='cancelled'?'The request or plan was cancelled and retained for audit. Native returns, stock and payments are unchanged; capacity has been recalculated.':'Operation saved. Allocation plans do not reserve stock; return, exchange and refund requests await execution.');
-        setAllocationQuantity('');setAllocationReason('');setReturnQuantity('');setReturnReason('');setReplacement('');setRefundAmount('');setRefundReason('');setDigitalStatus('');setDigitalMode('');setDigitalNote('');
+        setAllocationQuantity('');setAllocationReason('');setReturnQuantity('');setReturnReason('');setReplacement('');setRefundAmount('');setRefundReason('');setDigitalStatus('');setDigitalMode('');setDigitalNote('');setDoUpdateNote('');
         setCancellationReasons(previous=>{const next={...previous};delete next[chosen.marker.id];return next;});
       }
       setPreview(undefined);
@@ -324,7 +324,7 @@ export default function OrderOperations({order:initialOrder,canManage,roleOverri
                 <select aria-label={`WMS target status for ${row.code}`} value={nextWmsStatus} disabled={disabled} onChange={e=>{setWmsTargetStatuses(prev=>({...prev,[row.code]:e.target.value as DeliveryOrderStatus}));clearPreview();}} style={{padding:'5px 8px',borderRadius:6,border:'1px solid #d0d5dd',fontSize:12,background:'#ffffff',color:'#101828'}}>
                   {remaining.map(opt=><option key={opt} value={opt}>{opt}</option>)}
                 </select>
-                <SecondaryButton label={`WMS → ${nextWmsStatus}`} isDisabled={disabled} onClick={()=>showPreview({actorId:operatorId,marker:{id:row.id,collection:'deliveryOrders',status:nextWmsStatus},summary:`Simulate Regional WMS callback advancing ${row.code} to "${nextWmsStatus}".`,build:(fresh,current)=>advanceExternalDeliveryOrder(fresh,current,{code:row.code,sourceSystem:'WMS',status:nextWmsStatus,trackingNumber:row.trackingNumber||`WMS-${row.code}`})})}/>
+                <SecondaryButton label={`WMS → ${nextWmsStatus}`} isDisabled={disabled} onClick={()=>showPreview({actorId:operatorId,marker:{id:row.id,collection:'deliveryOrders',status:nextWmsStatus},summary:`Simulate Regional WMS callback advancing ${row.code} to "${nextWmsStatus}".`,build:(fresh,current)=>advanceExternalDeliveryOrder(fresh,current,{code:row.code,sourceSystem:'WMS',status:nextWmsStatus,trackingNumber:row.trackingNumber||`WMS-${row.code}`,...(doUpdateNote.trim()?{note:doUpdateNote.trim()}:{})})})}/>
               </span>
               {canReallocate&&<span style={{display:'inline-flex',alignItems:'center',gap:6,flexWrap:'wrap'}}>
                 <select aria-label={`Reallocate warehouse for ${row.code}`} value={targetWh} disabled={disabled} onChange={e=>{setReallocateTargets(prev=>({...prev,[row.code]:e.target.value}));clearPreview();}} style={{padding:'4px 8px',borderRadius:6,border:'1px solid #d0d5dd',fontSize:12,background:'#f9fafb',color:'#344054'}}>
@@ -337,7 +337,7 @@ export default function OrderOperations({order:initialOrder,canManage,roleOverri
           return row.trackingNumber||'Managed by WMS / Property';
         }}
       />
-      <Spacings.Inline>
+      <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit, minmax(220px, 1fr))',gap:12,alignItems:'end'}}>
         <SelectField
           name="bulk-do-status"
           title="Property Staff Status Update (Selected DOs)"
@@ -346,25 +346,61 @@ export default function OrderOperations({order:initialOrder,canManage,roleOverri
           isDisabled={disabled||!doOperatorActor}
           onChange={e=>{setBulkDoStatus(String(e.target.value));clearPreview();}}
         />
+        <TextField
+          name="bulk-do-note"
+          title="Update Note / Handover Remark (Optional)"
+          placeholder="e.g. Handed to concierge desk / VIP dispatch"
+          value={doUpdateNote}
+          isDisabled={disabled||!doOperatorActor}
+          onChange={e=>{setDoUpdateNote(e.target.value);clearPreview();}}
+        />
+        <div>
+          <PrimaryButton
+            label="Review Property DO Status Update"
+            isDisabled={disabled||!doOperatorActor||!Object.values(selectedDoCodes).some(Boolean)}
+            onClick={()=>{
+              if(!doOperatorActor)return;
+              const codes=Object.entries(selectedDoCodes).filter(([,v])=>v).map(([k])=>k);
+              const first=data.deliveryOrders!.find(d=>d.code===codes[0]);
+              if(!first)return;
+              const cleanRemark=doUpdateNote.trim();
+              showPreview({
+                actorId:operatorId,
+                marker:{id:first.id,collection:'deliveryOrders',status:bulkDoStatus},
+                summary:`Update ${codes.join(', ')} to "${bulkDoStatus}"${cleanRemark?` (Note: ${cleanRemark})`:''}.`,
+                build:(fresh,current)=>bulkUpdatePropertyDeliveryOrders(fresh,current,doOperatorActor,codes.map(code=>({code,status:bulkDoStatus as DeliveryOrderStatus,trackingNumber:doTrackingNumbers[code],...(cleanRemark?{note:cleanRemark}:{})}))),
+              });
+            }}
+          />
+        </div>
+      </div>
+    </Section>}
+    {showDoTab&&(!data.deliveryOrders||data.deliveryOrders.length===0)&&<Section title="Split Delivery Orders · Not Yet Initialized" subtitle="Initialize governed Appendix A Delivery Orders (DO-*) for orders created via Native Merchant Center">
+      <ContentNotification type="info">This order does not have split Delivery Orders recorded yet (for example, orders created directly via Native Merchant Center Orders). Initialize split Delivery Orders below to track step-by-step fulfilment timestamps and operator audit history.</ContentNotification>
+      {(order.lineItems||[]).length>0&&<Spacings.Inline>
         <PrimaryButton
-          label="Review Property DO Status Update"
-          isDisabled={disabled||!doOperatorActor||!Object.values(selectedDoCodes).some(Boolean)}
+          label="Initialize Split Delivery Orders"
+          isDisabled={disabled||!doOperatorActor}
           onClick={()=>{
             if(!doOperatorActor)return;
-            const codes=Object.entries(selectedDoCodes).filter(([,v])=>v).map(([k])=>k);
-            const first=data.deliveryOrders!.find(d=>d.code===codes[0]);
-            if(!first)return;
+            const previewOps=initializeDeliveryOrdersFromNativeOrder(order,data,doOperatorActor);
+            const firstDo=previewOps.deliveryOrders?.[0];
+            if(!firstDo)return;
+            const fixedIds=previewOps.deliveryOrders!.map(d=>d.id);
+            let idx=0;
             showPreview({
               actorId:operatorId,
-              marker:{id:first.id,collection:'deliveryOrders',status:bulkDoStatus},
-              summary:`Update ${codes.join(', ')} to "${bulkDoStatus}".`,
-              build:(fresh,current)=>bulkUpdatePropertyDeliveryOrders(fresh,current,doOperatorActor,codes.map(code=>({code,status:bulkDoStatus as DeliveryOrderStatus,trackingNumber:doTrackingNumbers[code]}))),
+              marker:{id:firstDo.id,collection:'deliveryOrders',status:firstDo.status},
+              summary:`Initialize ${previewOps.deliveryOrders!.length} governed Delivery Order(s) (${previewOps.deliveryOrders!.map(d=>`${d.code} → ${SOURCE_LABELS[d.warehouseOrLocation]||d.warehouseOrLocation}`).join('; ')}) with full Step Audit Trail.`,
+              build:(fresh,current)=>{
+                idx=0;
+                return initializeDeliveryOrdersFromNativeOrder(fresh,current,doOperatorActor,new Date().toISOString(),()=>fixedIds[idx++]||globalThis.crypto.randomUUID());
+              },
             });
           }}
         />
-      </Spacings.Inline>
+      </Spacings.Inline>}
     </Section>}
-    {workflowTab==='delivery-orders'&&(!data.deliveryOrders||data.deliveryOrders.length===0)&&<ContentNotification type="info">No split Delivery Orders are recorded on this order yet. Use Consignments or Native Physical Shipment sections for legacy single-shipment orders.</ContentNotification>}
     {showConsignmentsTab&&<Section title="Consignments">
       <Text.Detail>Groups use the order&apos;s saved Supply Channels. Progress below is operator-recorded; it does not send goods, confirm carrier delivery or change payment state.</Text.Detail>
       {!groups.length&&<Text.Body>No fulfilment groups are recorded on this order.</Text.Body>}

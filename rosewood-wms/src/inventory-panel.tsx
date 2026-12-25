@@ -8,7 +8,7 @@ import SelectField from '@commercetools-uikit/select-field';
 import PrimaryButton from '@commercetools-uikit/primary-button';
 import SecondaryButton from '@commercetools-uikit/secondary-button';
 import {ContentNotification} from '@commercetools-uikit/notifications';
-import {useCommerceApi, type Inventory, type Product} from './api';
+import {localized, useCommerceApi, type Inventory, type Product} from './api';
 import {errorMessage} from './domain';
 import {warehouseName} from './fulfilment-warehouse';
 import {readInventoryRows} from './inventory-data';
@@ -99,9 +99,40 @@ export default function InventoryPanel({
   const [auditHistory, setAuditHistory] = useState<AuditHistoryRow[] | null>(null);
   const [quotaConsumedToday, setQuotaConsumedToday] = useState<number>(0);
   const [quotaInput, setQuotaInput] = useState(''), [quotaReason, setQuotaReason] = useState('');
+  const [skuProductContext, setSkuProductContext] = useState<{productName: string; variantLabel: string} | null>(null);
   const saving = useRef(false);
 
   const effectiveSku = sku || rows[0]?.sku || '';
+
+  useEffect(() => {
+    let active = true;
+    if (!effectiveSku) {
+      setSkuProductContext(null);
+      return;
+    }
+    const where = `masterData(current(masterVariant(sku=${JSON.stringify(effectiveSku)}))) or masterData(current(variants(sku=${JSON.stringify(effectiveSku)}))) or masterData(staged(masterVariant(sku=${JSON.stringify(effectiveSku)}))) or masterData(staged(variants(sku=${JSON.stringify(effectiveSku)})))`;
+    api<{results?: Product[]}>(`products?where=${encodeURIComponent(where)}&limit=1`)
+      .then(res => {
+        if (!active) return;
+        const prod = res.results?.[0];
+        const data = prod?.masterData?.current || prod?.masterData?.staged;
+        if (!prod || !data) {
+          setSkuProductContext(null);
+          return;
+        }
+        const productName = localized(data.name) !== '—' ? localized(data.name) : prod.key || prod.id;
+        const matchedVar = [data.masterVariant, ...(data.variants || [])].find(v => v?.sku === effectiveSku);
+        const rawLabel = (matchedVar?.attributes || []).find(a => a.name === 'variantLabel')?.value;
+        const variantLabel = typeof rawLabel === 'string' ? rawLabel.trim() : '';
+        setSkuProductContext({productName, variantLabel});
+      })
+      .catch(() => {
+        if (active) setSkuProductContext(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [api, effectiveSku]);
   const regionalRows = rows.filter(r => ['rw-warehouse-asia', 'rw-warehouse-eu', 'rw-warehouse-us'].includes(r.supplyChannel?.obj?.key || ''));
   const canRunWmsSync = canManage;
 
@@ -421,9 +452,19 @@ export default function InventoryPanel({
               <StatusPill label={roleLabel} tone="brand" withDot />
             </React.Fragment>
           )}
-          {entryId !== undefined && (
+          {effectiveSku && (
             <Text.Detail>
-              Inventory Entry · SKU <CodeBadge>{rows[0]?.sku || (loading ? 'Loading…' : 'Unloaded')}</CodeBadge> · {entryId}
+              {skuProductContext ? (
+                <span>
+                  Product: <strong>{skuProductContext.productName}</strong>
+                  {skuProductContext.variantLabel && skuProductContext.variantLabel !== skuProductContext.productName
+                    ? ` · Variant: ${skuProductContext.variantLabel}`
+                    : ''}
+                  {' · '}
+                </span>
+              ) : null}
+              SKU <CodeBadge>{effectiveSku}</CodeBadge>
+              {entryId !== undefined ? ` · Entry ${entryId}` : ''}
             </Text.Detail>
           )}
         </div>

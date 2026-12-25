@@ -11,7 +11,7 @@ import TextField from '@commercetools-uikit/text-field';
 import {ContentNotification} from '@commercetools-uikit/notifications';
 import {localized, useCommerceApi, type Inventory, type Product} from './api';
 import {errorMessage, extractProductGovernanceMeta, formatProductTypeLabel} from './domain';
-import {warehouseName} from './fulfilment-warehouse';
+import {TARGET_OPERATING_CHANNELS, warehouseName} from './fulfilment-warehouse';
 import {PAGE_SIZE, WORK_QUEUES, hashLocation, listHashState, readHashState, workQueue} from './list-queries';
 import {CodeBadge, Notice, Section, StatusPill, SubNavTabs} from './shared';
 
@@ -22,6 +22,8 @@ type SkuCatalogInfo = {
   productId: string;
   productKey: string;
   productName: string;
+  variantLabel: string;
+  displayName: string;
   productTypeKey: string;
   productTypeLabel: string;
   isPerishable: boolean;
@@ -33,17 +35,21 @@ type ChannelColumn = {
   channelKey: string;
   label: string;
   orderRank: number;
+  isTargetChannel: boolean;
 };
 
 export type WmsMatrixRow = {
   id: string;
   sku: string;
   productName: string;
+  variantLabel: string;
+  displayName: string;
   productKey: string;
   productTypeKey: string;
   productTypeLabel: string;
   isPerishable: boolean;
   isDigital: boolean;
+  hasTrackedStockOrQuota: boolean;
   productQuota: number | null;
   byChannel: Record<string, {onStock: number; available: number}>;
   totalOnStock: number;
@@ -56,11 +62,14 @@ type FlatEntryRow = {
   id: string;
   sku: string;
   productName: string;
+  variantLabel: string;
+  displayName: string;
   productKey: string;
   productTypeKey: string;
   productTypeLabel: string;
   channelLabel: string;
   channelKey: string;
+  isTargetChannel: boolean;
   onStock: number;
   available: number;
 };
@@ -72,17 +81,20 @@ const CHANNEL_DISPLAY_ORDER: Record<string, number> = {
   'rw-warehouse-eu': 2,
   'rw-warehouse-asia': 3,
   'rw-hotel-hk': 4,
-  'rw-warehouse-hk': 5,
-  'rw-hotel-munich': 6,
-  'rw-hotel-london': 7,
-  'rw-hotel-us': 8,
+  'rw-hotel-munich': 5,
+  'rw-hotel-london': 6,
+  'rw-warehouse-hk': 20,
+  'rw-hotel-us': 21,
+  'rw-hotel-eu': 22,
+  'rw-hotel-gb': 23,
 };
 
-function resolveChannelIdentity(entry: Inventory): {key: string; label: string; rank: number} {
+function resolveChannelIdentity(entry: Inventory): {key: string; label: string; rank: number; isTargetChannel: boolean} {
   const rawKey = entry.supplyChannel?.obj?.key || entry.supplyChannel?.id || 'unscoped';
-  const label = entry.supplyChannel ? warehouseName(entry.supplyChannel) : 'Unscoped Inventory';
+  const label = entry.supplyChannel ? warehouseName(entry.supplyChannel) : 'Unscoped Inventory (Legacy)';
   const rank = CHANNEL_DISPLAY_ORDER[rawKey] ?? 99;
-  return {key: rawKey, label, rank};
+  const isTargetChannel = TARGET_OPERATING_CHANNELS.has(rawKey);
+  return {key: rawKey, label, rank, isTargetChannel};
 }
 
 export function buildWmsInventoryDataset(
@@ -114,6 +126,15 @@ export function buildWmsInventoryDataset(
     };
     const productName = localized(staged?.name) !== '—' ? localized(staged?.name) : localized(data?.name);
     const cleanName = productName && productName !== '—' ? productName : product.key || product.id;
+    const distinctVariantSkus = new Set(
+      [
+        ...(staged ? [staged.masterVariant, ...(staged.variants || [])] : []),
+        ...(data ? [data.masterVariant, ...(data.variants || [])] : []),
+      ]
+        .map(v => String(v?.sku || '').trim())
+        .filter(Boolean)
+    );
+    const hasMultipleVariants = distinctVariantSkus.size > 1;
     const allVariants = [
       ...(staged ? [staged.masterVariant, ...(staged.variants || [])] : []),
       ...(data ? [data.masterVariant, ...(data.variants || [])] : []),
@@ -122,6 +143,12 @@ export function buildWmsInventoryDataset(
       const sku = String(variant?.sku || '').trim();
       if (!sku || skuMap.has(sku)) continue;
       const vGov = gov.variants.find(v => v.sku === sku || v.id === variant.id);
+      const rawVarLabel = (variant?.attributes || []).find(a => a.name === 'variantLabel')?.value;
+      const variantLabel = typeof rawVarLabel === 'string' && rawVarLabel.trim() ? rawVarLabel.trim() : '';
+      const displayName =
+        hasMultipleVariants && variantLabel && variantLabel.toLowerCase() !== cleanName.toLowerCase()
+          ? `${cleanName} · ${variantLabel}`
+          : cleanName;
       const isDigital =
         vGov?.giftCardFormat === 'digital' ||
         (vGov?.eligibleFulfilmentMethods.length === 1 && vGov.eligibleFulfilmentMethods[0] === 'DigitalDelivery');
@@ -130,6 +157,8 @@ export function buildWmsInventoryDataset(
         productId: product.id,
         productKey: product.key || product.id,
         productName: cleanName,
+        variantLabel,
+        displayName,
         productTypeKey: resolvedType.key,
         productTypeLabel: resolvedType.label,
         isPerishable: gov.isPerishable,
@@ -148,7 +177,7 @@ export function buildWmsInventoryDataset(
     if (!sku) continue;
     const ch = resolveChannelIdentity(entry);
     if (!channelMap.has(ch.key)) {
-      channelMap.set(ch.key, {channelKey: ch.key, label: ch.label, orderRank: ch.rank});
+      channelMap.set(ch.key, {channelKey: ch.key, label: ch.label, orderRank: ch.rank, isTargetChannel: ch.isTargetChannel});
     }
     const bucket = entriesBySku.get(sku) || [];
     bucket.push(entry);
@@ -159,11 +188,14 @@ export function buildWmsInventoryDataset(
       id: entry.id,
       sku,
       productName: meta?.productName || 'Unlinked Inventory SKU',
+      variantLabel: meta?.variantLabel || '',
+      displayName: meta?.displayName || 'Unlinked Inventory SKU',
       productKey: meta?.productKey || '—',
       productTypeKey: meta?.productTypeKey || 'unlinked',
       productTypeLabel: meta?.productTypeLabel || 'Unlinked SKU',
       channelLabel: ch.label,
       channelKey: ch.key,
+      isTargetChannel: ch.isTargetChannel,
       onStock: entry.quantityOnStock,
       available: entry.availableQuantity,
     });
@@ -176,8 +208,8 @@ export function buildWmsInventoryDataset(
   for (const sku of allCandidateSkus) {
     const skuEntries = entriesBySku.get(sku) || [];
     const meta = skuMap.get(sku);
-    // Hide untracked digital/legacy SKUs unless they have actual InventoryEntries or perishable daily quota
-    if (skuEntries.length === 0 && !meta?.isPerishable) continue;
+    if (skuEntries.length === 0 && meta?.isDigital) continue;
+    const hasTrackedStockOrQuota = skuEntries.length > 0 || Boolean(meta?.isPerishable);
 
     const byChannel: Record<string, {onStock: number; available: number}> = {};
     let totalOnStock = 0;
@@ -199,11 +231,14 @@ export function buildWmsInventoryDataset(
       id: sku,
       sku,
       productName: meta?.productName || 'Unlinked Inventory SKU',
+      variantLabel: meta?.variantLabel || '',
+      displayName: meta?.displayName || 'Unlinked Inventory SKU',
       productKey: meta?.productKey || '—',
       productTypeKey: meta?.productTypeKey || 'unlinked',
       productTypeLabel: meta?.productTypeLabel || 'Unlinked SKU',
       isPerishable: Boolean(meta?.isPerishable),
       isDigital: Boolean(meta?.isDigital),
+      hasTrackedStockOrQuota,
       productQuota: meta?.productQuota ?? null,
       byChannel,
       totalOnStock,
@@ -213,8 +248,14 @@ export function buildWmsInventoryDataset(
     });
   }
 
-  // Sort tracked physical stock items with multi-location visibility first, then alphabetically by Product Name
-  matrixRows.sort((a, b) => b.entryCount - a.entryCount || a.productName.localeCompare(b.productName) || a.sku.localeCompare(b.sku));
+  // Sort tracked physical stock items with multi-location visibility first, then alphabetically by Display Name
+  matrixRows.sort(
+    (a, b) =>
+      Number(b.hasTrackedStockOrQuota) - Number(a.hasTrackedStockOrQuota) ||
+      b.entryCount - a.entryCount ||
+      a.displayName.localeCompare(b.displayName) ||
+      a.sku.localeCompare(b.sku)
+  );
 
   const distinctTypes = new Map<string, string>();
   for (const pt of productTypes) {
@@ -243,6 +284,8 @@ export default function WmsInventoryMatrix({onSelect}: {onSelect: (sku: string) 
   const initialQueue = workQueue('wms', hashQuery.get('filter'));
 
   const [displayMode, setDisplayMode] = useState<InventoryDisplayMode>('matrix');
+  const [showLegacyChannels, setShowLegacyChannels] = useState(false);
+  const [includeUntrackedCatalog, setIncludeUntrackedCatalog] = useState(false);
   const [searchTerm, setSearchTerm] = useState(initialSearch);
   const [productTypeFilter, setProductTypeFilter] = useState('all');
   const [queueFilter, setQueueFilter] = useState(initialQueue);
@@ -321,17 +364,26 @@ export default function WmsInventoryMatrix({onSelect}: {onSelect: (sku: string) 
 
   useEffect(() => {
     setPage(0);
-  }, [searchTerm, productTypeFilter, queueFilter, displayMode]);
+  }, [searchTerm, productTypeFilter, queueFilter, displayMode, showLegacyChannels, includeUntrackedCatalog]);
 
   const dataset = useMemo(() => buildWmsInventoryDataset(products, inventory, productTypes), [products, inventory, productTypes]);
   const needle = searchTerm.trim().toLowerCase();
+  const targetChannels = useMemo(() => dataset.channels.filter(ch => ch.isTargetChannel), [dataset.channels]);
+  const legacyChannelCount = dataset.channels.length - targetChannels.length;
+  const visibleChannels = showLegacyChannels || targetChannels.length === 0 ? dataset.channels : targetChannels;
+  const visibleChannelKeySet = useMemo(() => new Set(visibleChannels.map(ch => ch.channelKey)), [visibleChannels]);
 
   const filteredMatrixRows = useMemo(
     () =>
       dataset.matrixRows.filter(row => {
+        if (!row.hasTrackedStockOrQuota && !needle && !includeUntrackedCatalog) return false;
+        if (row.entryCount > 0 && !showLegacyChannels && visibleChannelKeySet.size > 0) {
+          const hasVisibleEntry = Object.keys(row.byChannel).some(chKey => visibleChannelKeySet.has(chKey));
+          if (!hasVisibleEntry && !needle) return false;
+        }
         if (productTypeFilter !== 'all' && row.productTypeKey !== productTypeFilter) return false;
         if (needle) {
-          const haystack = `${row.productName} ${row.productTypeLabel} ${row.sku} ${row.productKey}`.toLowerCase();
+          const haystack = `${row.displayName} ${row.productName} ${row.variantLabel} ${row.productTypeLabel} ${row.sku} ${row.productKey}`.toLowerCase();
           if (!haystack.includes(needle)) return false;
         }
         if (queueFilter === 'low') return !row.isPerishable && row.totalAvailable <= 5;
@@ -339,15 +391,16 @@ export default function WmsInventoryMatrix({onSelect}: {onSelect: (sku: string) 
         if (queueFilter === 'negative') return row.hasNegative;
         return true;
       }),
-    [dataset.matrixRows, needle, productTypeFilter, queueFilter]
+    [dataset.matrixRows, needle, productTypeFilter, queueFilter, includeUntrackedCatalog, showLegacyChannels, visibleChannelKeySet]
   );
 
   const filteredFlatRows = useMemo(
     () =>
       dataset.flatRows.filter(row => {
+        if (!showLegacyChannels && targetChannels.length > 0 && !row.isTargetChannel && !needle) return false;
         if (productTypeFilter !== 'all' && row.productTypeKey !== productTypeFilter) return false;
         if (needle) {
-          const haystack = `${row.productName} ${row.productTypeLabel} ${row.sku} ${row.productKey} ${row.channelLabel} ${row.channelKey}`.toLowerCase();
+          const haystack = `${row.displayName} ${row.productName} ${row.variantLabel} ${row.productTypeLabel} ${row.sku} ${row.productKey} ${row.channelLabel} ${row.channelKey}`.toLowerCase();
           if (!haystack.includes(needle)) return false;
         }
         if (queueFilter === 'low') return row.available <= 5;
@@ -355,7 +408,7 @@ export default function WmsInventoryMatrix({onSelect}: {onSelect: (sku: string) 
         if (queueFilter === 'negative') return row.onStock < 0;
         return true;
       }),
-    [dataset.flatRows, needle, productTypeFilter, queueFilter]
+    [dataset.flatRows, needle, productTypeFilter, queueFilter, showLegacyChannels, targetChannels.length]
   );
 
   function syncUrlHash(nextSearch: string, nextQueue: string) {
@@ -389,6 +442,18 @@ export default function WmsInventoryMatrix({onSelect}: {onSelect: (sku: string) 
             ]}
             onChange={setDisplayMode}
           />
+          <Spacings.Inline>
+            {legacyChannelCount > 0 && (
+              <SecondaryButton
+                label={showLegacyChannels ? 'Hide Legacy / Auxiliary Channels' : `Show Legacy Channels (${legacyChannelCount})`}
+                onClick={() => setShowLegacyChannels(v => !v)}
+              />
+            )}
+            <SecondaryButton
+              label={includeUntrackedCatalog ? 'Hide Untracked Catalog SKUs' : 'Include Catalog SKUs without Stock'}
+              onClick={() => setIncludeUntrackedCatalog(v => !v)}
+            />
+          </Spacings.Inline>
         </div>
 
         <form
@@ -456,8 +521,8 @@ export default function WmsInventoryMatrix({onSelect}: {onSelect: (sku: string) 
         ) : displayMode === 'matrix' ? (
           <React.Fragment>
             <Text.Detail>
-              Showing {pagedMatrix.length} of {filteredMatrixRows.length} products/SKUs across {dataset.channels.length} warehouse and
-              property locations. Each cell displays <strong>Available</strong> stock (and on-hand total when reservations exist).
+              Showing {pagedMatrix.length} of {filteredMatrixRows.length} products/SKUs across {visibleChannels.length} governed warehouse
+              and property locations. Each cell displays <strong>Available</strong> stock (and on-hand total when reservations exist).
             </Text.Detail>
             <div style={{width: '100%', overflowX: 'auto'}}>
               <DataTable<WmsMatrixRow>
@@ -465,10 +530,10 @@ export default function WmsInventoryMatrix({onSelect}: {onSelect: (sku: string) 
                 wrapHeaderLabels={false}
                 rows={pagedMatrix}
                 columns={[
-                  {key: 'product', label: 'Product Name'},
+                  {key: 'product', label: 'Product Name & Variant'},
                   {key: 'productType', label: 'Product Type'},
                   {key: 'sku', label: 'SKU'},
-                  ...dataset.channels.map(ch => ({key: `ch:${ch.channelKey}`, label: ch.label})),
+                  ...visibleChannels.map(ch => ({key: `ch:${ch.channelKey}`, label: ch.label})),
                   {key: 'total', label: 'Total Available'},
                   {key: 'action', label: 'Action'},
                 ]}
@@ -476,10 +541,15 @@ export default function WmsInventoryMatrix({onSelect}: {onSelect: (sku: string) 
                   if (column.key === 'product') {
                     return (
                       <div>
-                        <strong style={{color: '#101828'}}>{row.productName}</strong>
-                        {row.productKey && row.productKey !== '—' && (
-                          <div style={{fontSize: 11, color: '#667085'}}>{row.productKey}</div>
-                        )}
+                        <strong style={{color: '#101828'}}>{row.displayName}</strong>
+                        <div style={{fontSize: 11, color: '#667085'}}>
+                          {[
+                            row.productKey && row.productKey !== '—' ? row.productKey : '',
+                            row.variantLabel && row.displayName === row.productName ? row.variantLabel : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </div>
                       </div>
                     );
                   }
@@ -507,8 +577,13 @@ export default function WmsInventoryMatrix({onSelect}: {onSelect: (sku: string) 
                     if (row.isPerishable && row.entryCount === 0) {
                       return <StatusPill label={`Daily Quota: ${row.productQuota ?? 0}`} tone="info" />;
                     }
-                    const tone = row.totalAvailable <= 0 ? 'critical' : row.totalAvailable <= 5 ? 'warning' : 'success';
-                    return <StatusPill label={`${row.totalAvailable} avail (${row.totalOnStock} on-hand)`} tone={tone} />;
+                    if (row.entryCount === 0) {
+                      return <StatusPill label="0 avail · No stock entry" tone="neutral" />;
+                    }
+                    const visAvail = visibleChannels.reduce((s, ch) => s + (row.byChannel[ch.channelKey]?.available || 0), 0);
+                    const visOnHand = visibleChannels.reduce((s, ch) => s + (row.byChannel[ch.channelKey]?.onStock || 0), 0);
+                    const tone = visAvail <= 0 ? 'critical' : visAvail <= 5 ? 'warning' : 'success';
+                    return <StatusPill label={`${visAvail} avail (${visOnHand} on-hand)`} tone={tone} />;
                   }
                   return <SecondaryButton label="Manage SKU" onClick={() => onSelect(row.sku)} />;
                 }}
@@ -525,7 +600,7 @@ export default function WmsInventoryMatrix({onSelect}: {onSelect: (sku: string) 
               isCondensed
               rows={pagedFlat}
               columns={[
-                {key: 'product', label: 'Product Name'},
+                {key: 'product', label: 'Product Name & Variant'},
                 {key: 'productType', label: 'Product Type'},
                 {key: 'sku', label: 'SKU'},
                 {key: 'channel', label: 'Location / Supply Channel'},
@@ -534,7 +609,7 @@ export default function WmsInventoryMatrix({onSelect}: {onSelect: (sku: string) 
                 {key: 'action', label: 'Action'},
               ]}
               itemRenderer={(row, column) => {
-                if (column.key === 'product') return <strong>{row.productName}</strong>;
+                if (column.key === 'product') return <strong>{row.displayName}</strong>;
                 if (column.key === 'productType') return <StatusPill label={row.productTypeLabel} tone="neutral" />;
                 if (column.key === 'sku') return <CodeBadge>{row.sku}</CodeBadge>;
                 if (column.key === 'channel') {

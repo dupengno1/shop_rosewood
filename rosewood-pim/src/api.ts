@@ -25,9 +25,10 @@ export type Product = {id:string;key?:string;version:number;priceMode?:string;pr
 export type Parcel = {id:string;trackingData?:{trackingId?:string;carrier?:string};items?:{id:string;quantity:number}[]};
 export type Delivery = {id:string;key?:string;createdAt?:string;items:{id:string;quantity:number}[];parcels:Parcel[]};
 export type Order = {id:string;version:number;createdAt?:string;orderNumber?:string;orderState?:string;shippingMode?:string;inventoryMode?:string;
+  country?:string;
   cart?:{typeId?:string;id:string};
   customerId?:string;customerEmail?:string;paymentState?:string;shipmentState?:string;
-  shippingAddress?:{firstName?:string;lastName?:string};billingAddress?:{firstName?:string;lastName?:string};
+  shippingAddress?:{firstName?:string;lastName?:string;country?:string;state?:string;city?:string};billingAddress?:{firstName?:string;lastName?:string;country?:string;state?:string;city?:string};
   store?:{key?:string;id?:string;obj?:{key?:string}};custom?:{fields:Record<string,unknown>};
   paymentInfo?:{payments:Array<{id:string;obj?:{paymentMethodInfo?:{method?:string;name?:Localized}}}>};
   totalPrice?:{centAmount:number;currencyCode:string;fractionDigits?:number};

@@ -378,3 +378,54 @@ test('Req 005 & 011: reallocateRegionalWmsDeliveryOrder allows Global Admin pre-
   ['Preparing Shipment','WMS'],
  ]);
 });
+
+test('v24: initializeDeliveryOrdersFromNativeOrder splits native MC orders into governed DOs and records status notes in Step Audit Trail',async()=>{
+ const {initializeDeliveryOrdersFromNativeOrder,bulkUpdatePropertyDeliveryOrders,advanceExternalDeliveryOrder}=await import('./oms-domain');
+ const nativeOrder={
+  ...order(),
+  store:{key:'rosewood-hk'},
+  shippingAddress:{country:'HK'},
+  lineItems:[
+   {id:id(2),name:{en:'Signature candle'},quantity:1,variant:{sku:'RW-GLB-CANDLE-001',attributes:[{name:'productOrigin',value:'global'}]}},
+   {id:id(3),name:{en:'Bottled cocktail'},quantity:2,variant:{sku:'PROP-HK-COCKTAIL-006',attributes:[{name:'productOrigin',value:'property'}]}},
+   {id:id(4),name:{en:'Rosewood Gift Card'},quantity:1,variant:{sku:'RW-GLB-EGIFT-004',attributes:[{name:'giftCardFormat',value:{key:'digital'}}]}},
+  ],
+ };
+ let seq=95;
+ let ops=initializeDeliveryOrdersFromNativeOrder(
+  nativeOrder,
+  emptyOmsOperations(nativeOrder.id),
+  {role:'property_admin',storeKey:'rosewood-hk',allowedStoreKeys:['rosewood-hk'],operatorId:'op-1',operatorLabel:'Kelvin QA · qa@rosewood.test'},
+  time,
+  ()=>id(seq++)
+ );
+ assert.equal(ops.deliveryOrders?.length,3);
+ assert.deepEqual(ops.deliveryOrders?.map(d=>[d.code,d.fulfilmentActor,d.warehouseOrLocation,d.status]),[
+  ['DO-101','wms','rw-warehouse-asia','Created'],
+  ['DO-102','property','rw-hotel-hk','Created'],
+  ['DO-103','digital','givex-braze','Email Requested'],
+ ]);
+ assert.equal(ops.deliveryOrders![1].statusHistory?.[0].note,'Initialized from native Merchant Center order');
+
+ // Property DO status update records custom handover note
+ ops=bulkUpdatePropertyDeliveryOrders(
+  nativeOrder,
+  ops,
+  {role:'property_admin',storeKey:'rosewood-hk',allowedStoreKeys:['rosewood-hk'],operatorId:'op-1',operatorLabel:'Kelvin QA · qa@rosewood.test'},
+  [{code:'DO-102',status:'Acknowledged',note:'Handed to Rosewood HK Concierge Desk'}],
+  '2026-12-25T06:00:00.000Z'
+ );
+ const propSteps=ops.deliveryOrders![1].statusHistory!;
+ assert.equal(propSteps.at(-1)?.status,'Acknowledged');
+ assert.equal(propSteps.at(-1)?.note,'Handed to Rosewood HK Concierge Desk');
+ assert.equal(propSteps.at(-1)?.updatedBy,'Property Admin (Kelvin QA · qa@rosewood.test)');
+
+ // WMS callback advance also records optional operator remark
+ ops=advanceExternalDeliveryOrder(
+  nativeOrder,
+  ops,
+  {code:'DO-101',sourceSystem:'WMS',status:'Preparing Shipment',note:'Priority airfreight pallet'},
+  '2026-12-25T06:05:00.000Z'
+ );
+ assert.equal(ops.deliveryOrders![0].statusHistory?.at(-1)?.note,'Priority airfreight pallet');
+});
