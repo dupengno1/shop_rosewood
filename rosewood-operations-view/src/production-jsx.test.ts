@@ -533,3 +533,81 @@ test('WMS Inventory Matrix and OMS Assisted Order Creator compile and render und
  assert.match(html,/Filter by Category/);
  assert.doesNotMatch(html,/[\u4e00-\u9fff]/);
 });
+
+test('ProductPanel with ?storeKey=rosewood-hk auto-loads Store Tailoring, pre-fills Global copy, publishes dual resources, and exposes Bulk Upload tab',async()=>{
+ const configRequire=createRequire(requireFromSource.resolve('@commercetools-frontend/application-config'));
+ const {JSDOM}=configRequire('jsdom');
+ const dom=new JSDOM('<div id="root"></div>',{url:'https://mc.example.invalid'});
+ const globals=globalThis as any;
+ const previous=new Map<string,PropertyDescriptor|undefined>();
+ for(const [name,value] of Object.entries({window:dom.window,document:dom.window.document,navigator:dom.window.navigator,HTMLElement:dom.window.HTMLElement,Element:dom.window.Element,getComputedStyle:dom.window.getComputedStyle,IS_REACT_ACT_ENVIRONMENT:true})){
+  previous.set(name,Object.getOwnPropertyDescriptor(globals,name));Object.defineProperty(globals,name,{value,writable:true,configurable:true});
+ }
+ let candleProd:Product={
+  id:'b863ecde-9db9-4582-87d2-4d00e08ad306',key:'rw-046524',version:36,priceMode:'Embedded',productType:{id:'pt-shop',obj:{key:'rw-shop'}},
+  masterData:{
+   published:true,hasStagedChanges:true,
+   current:{name:{en:'Bois Cachemire Signature Candle'},description:{en:'Global candle copy'},masterVariant:{id:1,sku:'rw-046524',images:[{url:'https://example.test/c.jpg'}],prices:[{id:'p-usd',value:{type:'centPrecision',currencyCode:'USD',centAmount:12000}}]},variants:[]},
+   staged:{name:{en:'Bois Cachemire Signature Candle','zh-CN':'Bois Cachemire Signature Candle','zh-TW':'Bois Cachemire Signature Candle'},description:{en:'Global candle copy'},masterVariant:{id:1,sku:'rw-046524',images:[{url:'https://example.test/c.jpg'}],prices:[{id:'p-usd',value:{type:'centPrecision',currencyCode:'USD',centAmount:12000}},{id:'p-hkd',value:{type:'centPrecision',currencyCode:'HKD',centAmount:93600},country:'HK'}]},variants:[]},
+  },
+ };
+ let hkTailoring:any={
+  id:'1e1c1b45-a930-4fdd-aa33-e30ac5aa222b',version:1,store:{key:'rosewood-hk'},published:false,hasStagedChanges:true,
+  current:{},
+  staged:{name:{'zh-TW':'Bois Cachemire HK Tailored'},description:{'zh-TW':'HK tailored description'}},
+ };
+ const tailoringCalls:any[]=[];const productPublishes:any[]=[];
+ const api=async(path:string,payload?:any)=>{
+  if(payload){
+   if(path===`in-store/key=rosewood-hk/products/${candleProd.id}/product-tailoring`){
+    tailoringCalls.push(payload);
+    const setNameAct=payload.actions.find((a:any)=>a.action==='setName');
+    const isPub=payload.actions.some((a:any)=>a.action==='publish');
+    if(setNameAct)hkTailoring.staged.name=setNameAct.name;
+    if(isPub){hkTailoring.current=structuredClone(hkTailoring.staged);hkTailoring.published=true;hkTailoring.hasStagedChanges=false;}
+    hkTailoring.version+=1;
+    return structuredClone(hkTailoring);
+   }
+   if(path===`products/${candleProd.id}`){
+    productPublishes.push(payload);
+    candleProd={...candleProd,version:candleProd.version+1,masterData:{...candleProd.masterData,current:structuredClone(candleProd.masterData.staged),hasStagedChanges:false,published:true}};
+    return structuredClone(candleProd);
+   }
+   throw Error('Unexpected write '+path);
+  }
+  if(path===`products/${candleProd.id}`)return structuredClone(candleProd);
+  if(path.startsWith('in-store/key=rosewood-hk/product-tailoring?'))return {results:[structuredClone(hkTailoring)]};
+  if(path.startsWith(`products/${candleProd.id}/product-selections`))return {results:[]};
+  if(path.startsWith('inventory?'))return {results:[]};
+  throw Error('Unexpected GET '+path);
+ };
+ const ProductPanel=load('product-panel.tsx',undefined,api).default,{createRoot}=requireFromSource('react-dom/client'),root=createRoot(dom.window.document.getElementById('root'));
+ const text=()=>dom.window.document.body.textContent||'';
+ const button=(label:string)=>Array.from(dom.window.document.querySelectorAll('button')).find((b:any)=>b.textContent?.includes(label)) as HTMLButtonElement|undefined;
+ const glbPolicy={isGlobalAdmin:true,activeStoreKey:null,activeRoleView:'global' as const,lockRegionalToWms:true,roleLabel:'Global Admin'};
+ try{
+  await React.act(async()=>{root.render(React.createElement(IntlProvider,{locale:'en',messages:{}},React.createElement(ProductPanel,{
+   id:candleProd.id,hostStoreKey:'rosewood-hk',nativeUrl:`https://mc.example.invalid/proj/products/${candleProd.id}?storeKey=rosewood-hk`,
+   canManage:true,canEditPrices:true,canPublish:true,mode:'all',inventoryPolicy:glbPolicy,
+  })));});
+  assert.doesNotMatch(text(),/[\u4e00-\u9fff]/);
+  assert.match(text(),/Modified · Unpublished Store Tailoring/);
+  assert.match(text(),/Default Global Copy Ready to Pre-fill/);
+  assert.match(text(),/Bois Cachemire HK Tailored/);
+
+  // 1-click Copy Global Info to Store & Publish pre-fills blank EN/ZH-CN from Global while preserving ZH-TW override
+  const copyBtn=button('Copy Global Info to Store & Publish (rosewood-hk)');
+  assert.ok(copyBtn&&!copyBtn.disabled);
+  await React.act(async()=>{copyBtn!.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}));});
+  assert.equal(tailoringCalls.length,1);
+  assert.equal(tailoringCalls[0].actions[0].name.en,'Bois Cachemire Signature Candle');
+  assert.equal(tailoringCalls[0].actions[0].name['zh-TW'],'Bois Cachemire HK Tailored');
+  assert.match(text(),/Store Tailoring Published/);
+
+  // Bulk Upload tab is directly accessible inside ProductPanel Custom View
+  const bulkTab=button('Bulk Upload / Update (.xlsx)');
+  assert.ok(bulkTab);
+  await React.act(async()=>{bulkTab!.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}));});
+  assert.match(text(),/Bulk Product Upload & Store Tailoring Upsert/);
+ }finally{await React.act(async()=>{root.unmount();});dom.window.close();for(const [name,descriptor]of previous)if(descriptor)Object.defineProperty(globals,name,descriptor);else delete globals[name];}
+});

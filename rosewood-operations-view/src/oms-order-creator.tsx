@@ -9,7 +9,7 @@ import Spacings from '@commercetools-uikit/spacings';
 import Text from '@commercetools-uikit/text';
 import TextField from '@commercetools-uikit/text-field';
 import {ContentNotification} from '@commercetools-uikit/notifications';
-import {localized, useCommerceApi, type EmbeddedPrice, type Inventory, type Localized, type Order, type Product} from './api';
+import {localized, useCommerceApi, type Inventory, type Localized, type Order, type Product} from './api';
 import {
   errorMessage,
   extractProductGovernanceMeta,
@@ -18,83 +18,40 @@ import {
   type FulfilmentMethodKey,
 } from './domain';
 import type {InventoryOperatorPolicy} from './inventory-adjustment';
-import {OMS_CONTAINER, emptyOmsOperations, validateOmsOperations, type DeliveryOrderRecord, type OmsOperations} from './oms-domain';
+import {OMS_CONTAINER} from './oms-domain';
 import {formatOmsMoney} from './oms-money';
+import {
+  CATALOG_PAGE_SIZE,
+  COUNTRY_LABELS,
+  STORE_PRESETS,
+  buildSplitDeliveryOrdersForCreatedOrder,
+  diagnoseVariantStorePricing,
+  extractKnownCustomersFromOrders,
+  resolveBestVariantPrice,
+  resolvePhysicalSupplyChannelKeyForDraftItem,
+  type DraftCartItem,
+  type KnownCustomerProfile,
+  type OrderCustomerCandidate,
+  type StoreCatalogPreset,
+  type StoreCatalogSellableRow,
+  type StorePresetKey,
+  type VariantPriceDiagnostic,
+} from './oms-order-creator-domain';
 import {createOperation} from './operation-store';
 import {CodeBadge, Notice, Section, StatusPill} from './shared';
 
-type StoreCatalogPreset = {
-  key: 'rosewood-hk' | 'rosewood-munich' | 'rosewood-global' | 'rosewood-us';
-  label: string;
-  currency: 'HKD' | 'EUR' | 'USD';
-  defaultCountry: 'HK' | 'DE' | 'US';
-  distChannelKeys: string[];
-  localChannelKey: string | null;
-  fallbackSelectionKeys: string[];
-};
-
-const COUNTRY_LABELS: Record<string, string> = {
-  HK: 'Hong Kong (HK)',
-  MO: 'Macau (MO)',
-  TW: 'Taiwan (TW)',
-  CN: 'Mainland China (CN)',
-  SG: 'Singapore (SG)',
-  JP: 'Japan (JP)',
-  KR: 'South Korea (KR)',
-  TH: 'Thailand (TH)',
-  MY: 'Malaysia (MY)',
-  AU: 'Australia (AU)',
-  NZ: 'New Zealand (NZ)',
-  US: 'United States (US)',
-  CA: 'Canada (CA)',
-  GB: 'United Kingdom (GB)',
-  DE: 'Germany (DE)',
-  FR: 'France (FR)',
-  IT: 'Italy (IT)',
-  ES: 'Spain (ES)',
-  CH: 'Switzerland (CH)',
-  AT: 'Austria (AT)',
-  NL: 'Netherlands (NL)',
-  AE: 'United Arab Emirates (AE)',
-};
-
-const STORE_PRESETS: Record<StoreCatalogPreset['key'], StoreCatalogPreset> = {
-  'rosewood-hk': {
-    key: 'rosewood-hk',
-    label: 'Rosewood Hong Kong (HKD)',
-    currency: 'HKD',
-    defaultCountry: 'HK',
-    distChannelKeys: ['rw-dist-hk', 'rw-dist-global'],
-    localChannelKey: 'rw-hotel-hk',
-    fallbackSelectionKeys: ['rosewood-hk-local', 'rosewood-hk-curated', 'rosewood-hk-catalog'],
-  },
-  'rosewood-munich': {
-    key: 'rosewood-munich',
-    label: 'Rosewood Munich (EUR)',
-    currency: 'EUR',
-    defaultCountry: 'DE',
-    distChannelKeys: ['rw-dist-munich', 'rw-dist-global'],
-    localChannelKey: 'rw-hotel-munich',
-    fallbackSelectionKeys: ['rosewood-munich-local', 'rosewood-munich-curated'],
-  },
-  'rosewood-global': {
-    key: 'rosewood-global',
-    label: 'Rosewood Global B2C (USD)',
-    currency: 'USD',
-    defaultCountry: 'US',
-    distChannelKeys: ['rw-dist-global'],
-    localChannelKey: null,
-    fallbackSelectionKeys: ['rosewood-global-catalog'],
-  },
-  'rosewood-us': {
-    key: 'rosewood-us',
-    label: 'Rosewood US · Full Legacy Catalog (USD)',
-    currency: 'USD',
-    defaultCountry: 'US',
-    distChannelKeys: ['rw-dist-global'],
-    localChannelKey: null,
-    fallbackSelectionKeys: ['rosewood-global-catalog', 'rosewood-global-shared', 'rosewood-us-catalog'],
-  },
+export {
+  CATALOG_PAGE_SIZE,
+  STORE_PRESETS,
+  buildSplitDeliveryOrdersForCreatedOrder,
+  diagnoseVariantStorePricing,
+  extractKnownCustomersFromOrders,
+  resolveBestVariantPrice,
+  type KnownCustomerProfile,
+  type StoreCatalogPreset,
+  type StoreCatalogSellableRow,
+  type StorePresetKey,
+  type VariantPriceDiagnostic,
 };
 
 type CategoryRecord = {id: string; key?: string; name?: Localized};
@@ -114,205 +71,6 @@ type SelectionProductEntry = {
   variantExclusion?: {skus?: string[]};
 };
 
-export type StoreCatalogSellableRow = {
-  id: string;
-  productId: string;
-  productKey: string;
-  productName: string;
-  displayName: string;
-  sku: string;
-  variantLabel: string;
-  imageUrl?: string;
-  categoryIds: string[];
-  categoryLabels: string[];
-  productTypeKey: string;
-  productTypeLabel: string;
-  productOrigin: 'global' | 'property';
-  isPerishable: boolean;
-  isDigital: boolean;
-  productQuota: number | null;
-  eligibleMethods: FulfilmentMethodKey[];
-  unitCentAmount: number;
-  currencyCode: string;
-  matchedChannelId?: string;
-  regionalStockByChannel: Record<string, number>;
-  localAvailableStock: number;
-  totalAvailableStock: number;
-};
-
-type DraftCartItem = {
-  row: StoreCatalogSellableRow;
-  quantity: number;
-  fulfilmentMethod: FulfilmentMethodKey;
-};
-
-function resolveBestVariantPrice(
-  prices: EmbeddedPrice[] | undefined,
-  currency: string,
-  country: string,
-  preferredChannelIds: string[]
-): {centAmount: number; channelId?: string} | null {
-  if (!Array.isArray(prices) || prices.length === 0) return null;
-  const now = Date.now();
-  const candidates = prices.filter(p => {
-    if (p.value?.currencyCode !== currency || typeof p.value?.centAmount !== 'number') return false;
-    if (p.customerGroup?.id) return false; // B2C order creation excludes B2B customer-group prices
-    if (p.validFrom && Date.parse(p.validFrom) > now) return false;
-    if (p.validUntil && Date.parse(p.validUntil) < now) return false;
-    if (p.country && p.country !== country) return false;
-    if (p.channel?.id && !preferredChannelIds.includes(p.channel.id)) return false;
-    return true;
-  });
-  if (!candidates.length) {
-    const anyCurrencyMatch = prices.find(p => p.value?.currencyCode === currency && !p.customerGroup?.id && typeof p.value?.centAmount === 'number');
-    return anyCurrencyMatch ? {centAmount: anyCurrencyMatch.value!.centAmount!} : null;
-  }
-  candidates.sort((a, b) => {
-    const score = (p: EmbeddedPrice) => {
-      let s = 0;
-      if (p.channel?.id) {
-        const rank = preferredChannelIds.indexOf(p.channel.id);
-        s += rank === 0 ? 20 : rank > 0 ? 10 : 0;
-      }
-      if (p.country === country) s += 5;
-      return s;
-    };
-    return score(b) - score(a);
-  });
-  const winner = candidates[0];
-  return {
-    centAmount: winner.value!.centAmount!,
-    ...(winner.channel?.id && {channelId: winner.channel.id}),
-  };
-}
-
-function prioritizeRegionalChannels(country: string): string[] {
-  const iso = country.toUpperCase();
-  if (['HK', 'MO', 'TW', 'CN', 'SG', 'JP', 'KR', 'TH', 'MY', 'AU', 'NZ'].includes(iso)) {
-    return ['rw-warehouse-asia', 'rw-warehouse-eu', 'rw-warehouse-us'];
-  }
-  if (['DE', 'GB', 'FR', 'IT', 'ES', 'CH', 'NL', 'AT', 'AE'].includes(iso)) {
-    return ['rw-warehouse-eu', 'rw-warehouse-us', 'rw-warehouse-asia'];
-  }
-  return ['rw-warehouse-us', 'rw-warehouse-eu', 'rw-warehouse-asia'];
-}
-
-function resolvePhysicalSupplyChannelKeyForDraftItem(
-  item: DraftCartItem,
-  storeKey: StoreCatalogPreset['key'],
-  shippingCountry: string
-): string | null {
-  if (item.fulfilmentMethod === 'DigitalDelivery' || item.row.isDigital) return null;
-  const preset = STORE_PRESETS[storeKey];
-  if (item.fulfilmentMethod === 'ClickAndCollect' || item.row.productOrigin === 'property' || item.row.isPerishable) {
-    return preset.localChannelKey || 'rw-hotel-hk';
-  }
-  const regionalOrder = prioritizeRegionalChannels(shippingCountry);
-  const stockByCh = item.row.regionalStockByChannel || {};
-  return (
-    regionalOrder.find(ch => (stockByCh[ch] || 0) >= item.quantity) ||
-    regionalOrder.find(ch => (stockByCh[ch] || 0) > 0) ||
-    regionalOrder[0]
-  );
-}
-
-export function buildSplitDeliveryOrdersForCreatedOrder(params: {
-  order: Order;
-  storeKey: StoreCatalogPreset['key'];
-  shippingCountry: string;
-  draftItems: DraftCartItem[];
-  actorDisplay: string;
-  createdAt: string;
-}): OmsOperations {
-  const {order, storeKey, shippingCountry, draftItems, actorDisplay, createdAt} = params;
-  const preset = STORE_PRESETS[storeKey];
-  const regionalOrder = prioritizeRegionalChannels(shippingCountry);
-  const draftBySku = new Map(draftItems.map(item => [item.row.sku, item]));
-
-  type GroupBucket = {
-    fulfilmentMethod: FulfilmentMethodKey;
-    fulfilmentActor: 'wms' | 'property' | 'digital';
-    fulfilmentStoreKey?: string;
-    warehouseOrLocation: string;
-    initialStatus: DeliveryOrderRecord['status'];
-    items: Array<{lineItemId: string; sku: string; quantity: number}>;
-  };
-  const groups = new Map<string, GroupBucket>();
-
-  for (const line of order.lineItems || []) {
-    const sku = String(line.variant?.sku || '').trim();
-    if (!sku || !line.id) continue;
-    const draft = draftBySku.get(sku);
-    const method: FulfilmentMethodKey = draft?.fulfilmentMethod || (draft?.row.isDigital ? 'DigitalDelivery' : 'HomeDelivery');
-
-    let actor: 'wms' | 'property' | 'digital' = 'wms';
-    let location = regionalOrder[0];
-    let fulfilmentStoreKey: string | undefined;
-    let initialStatus: DeliveryOrderRecord['status'] = 'Created';
-
-    if (method === 'DigitalDelivery' || draft?.row.isDigital) {
-      actor = 'digital';
-      location = 'givex-braze';
-      initialStatus = 'Email Requested';
-    } else if (method === 'ClickAndCollect' || draft?.row.productOrigin === 'property' || draft?.row.isPerishable) {
-      actor = 'property';
-      fulfilmentStoreKey = storeKey === 'rosewood-us' || storeKey === 'rosewood-global' ? 'rosewood-hk' : storeKey;
-      location = preset.localChannelKey || 'rw-hotel-hk';
-    } else {
-      actor = 'wms';
-      const stockByCh = draft?.row.regionalStockByChannel || {};
-      location = regionalOrder.find(ch => (stockByCh[ch] || 0) >= line.quantity) || regionalOrder.find(ch => (stockByCh[ch] || 0) > 0) || regionalOrder[0];
-    }
-
-    const groupKey = `${method}::${location}`;
-    if (!groups.has(groupKey)) {
-      groups.set(groupKey, {
-        fulfilmentMethod: method,
-        fulfilmentActor: actor,
-        ...(fulfilmentStoreKey && {fulfilmentStoreKey}),
-        warehouseOrLocation: location,
-        initialStatus,
-        items: [],
-      });
-    }
-    groups.get(groupKey)!.items.push({
-      lineItemId: line.id,
-      sku,
-      quantity: line.quantity,
-    });
-  }
-
-  const base = emptyOmsOperations(order.id);
-  const deliveryOrders: DeliveryOrderRecord[] = [...groups.values()].map((group, idx) => {
-    const code = `DO-${101 + idx}`;
-    const history =
-      group.fulfilmentMethod === 'DigitalDelivery' && group.initialStatus === 'Email Requested'
-        ? [
-            {status: 'Created' as const, updatedAt: createdAt, updatedBy: actorDisplay, note: 'Assisted order created in OMS'},
-            {status: 'Pending Issuance' as const, updatedAt: createdAt, updatedBy: 'commercetools'},
-            {status: 'Issued' as const, updatedAt: createdAt, updatedBy: 'Givex'},
-            {status: 'Email Requested' as const, updatedAt: createdAt, updatedBy: 'commercetools'},
-          ]
-        : [{status: 'Created' as const, updatedAt: createdAt, updatedBy: actorDisplay, note: 'Assisted order created in OMS'}];
-    return {
-      id: globalThis.crypto.randomUUID(),
-      code,
-      fulfilmentMethod: group.fulfilmentMethod,
-      fulfilmentActor: group.fulfilmentActor,
-      ...(group.fulfilmentStoreKey && {fulfilmentStoreKey: group.fulfilmentStoreKey}),
-      warehouseOrLocation: group.warehouseOrLocation,
-      status: group.initialStatus,
-      items: group.items,
-      updatedAt: createdAt,
-      updatedBy: actorDisplay,
-      orderVersionObserved: order.version || 1,
-      statusHistory: history,
-    };
-  });
-
-  return validateOmsOperations({...base, deliveryOrders}, order.id);
-}
-
 export default function OmsOrderCreator({
   canManage,
   inventoryPolicy,
@@ -331,20 +89,24 @@ export default function OmsOrderCreator({
       .join(' '),
   }));
 
-  const lockedStoreKey: StoreCatalogPreset['key'] | null =
+  const lockedStoreKey: StorePresetKey | null =
     inventoryPolicy.activeRoleView === 'hk-property'
       ? 'rosewood-hk'
       : inventoryPolicy.activeRoleView === 'munich-property'
         ? 'rosewood-munich'
         : null;
 
-  const [storeKey, setStoreKey] = useState<StoreCatalogPreset['key']>(lockedStoreKey || 'rosewood-hk');
+  const [storeKey, setStoreKey] = useState<StorePresetKey>(lockedStoreKey || 'rosewood-hk');
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [productTypeFilter, setProductTypeFilter] = useState('all');
+  const [showUnpricedItems, setShowUnpricedItems] = useState(false);
+  const [catalogPage, setCatalogPage] = useState(0);
 
   const [catalogRows, setCatalogRows] = useState<StoreCatalogSellableRow[]>([]);
   const [categories, setCategories] = useState<CategoryRecord[]>([]);
+  const [knownCustomers, setKnownCustomers] = useState<KnownCustomerProfile[]>([]);
+  const [selectedCustomerEmail, setSelectedCustomerEmail] = useState('');
   const [channelIdMap, setChannelIdMap] = useState<Record<string, string>>({});
   const [allowedStoreCountries, setAllowedStoreCountries] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
@@ -374,6 +136,7 @@ export default function OmsOrderCreator({
   useEffect(() => {
     const preset = STORE_PRESETS[storeKey];
     setShippingCountry(preset.defaultCountry);
+    setSelectedCustomerEmail('');
     if (storeKey === 'rosewood-hk') {
       setCity('Hong Kong');
       setStreetName('18 Salisbury Road, Tsim Sha Tsui');
@@ -382,6 +145,10 @@ export default function OmsOrderCreator({
       setCity('Munich');
       setStreetName('Kardinal-Faulhaber-Strasse 1');
       setPostalCode('80333');
+    } else if (storeKey === 'rosewood-london') {
+      setCity('London');
+      setStreetName('252 High Holborn');
+      setPostalCode('WC1V 7EN');
     } else {
       setCity('New York');
       setStreetName('35 East 76th Street');
@@ -389,17 +156,27 @@ export default function OmsOrderCreator({
     }
   }, [storeKey]);
 
+  useEffect(() => {
+    setCatalogPage(0);
+  }, [storeKey, searchQuery, categoryFilter, productTypeFilter, showUnpricedItems]);
+
   const loadStoreCatalog = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
       const preset = STORE_PRESETS[storeKey];
-      const [storesRes, channelsRes, catsRes, typesRes] = await Promise.all([
+      const ordersEndpoint = lockedStoreKey
+        ? `in-store/key=${encodeURIComponent(lockedStoreKey)}/orders?limit=80&sort=createdAt%20desc`
+        : 'orders?limit=80&sort=createdAt%20desc';
+      const [storesRes, channelsRes, catsRes, typesRes, recentOrdersRes] = await Promise.all([
         api<{results: StoreRecord[]}>('stores?limit=50&expand=productSelections[*].productSelection').catch(() => ({results: []})),
         api<{results: Array<{id: string; key?: string}>}>('channels?limit=100').catch(() => ({results: []})),
         api<{results: CategoryRecord[]}>('categories?limit=200').catch(() => ({results: []})),
         api<{results: ProductTypeRecord[]}>('product-types?limit=100').catch(() => ({results: []})),
+        api<{results: OrderCustomerCandidate[]}>(ordersEndpoint).catch(() => ({results: []})),
       ]);
+
+      setKnownCustomers(extractKnownCustomersFromOrders(recentOrdersRes.results || []));
 
       const channelIdByKey = new Map((channelsRes.results || []).filter(c => c.key).map(c => [c.key!, c.id]));
       setChannelIdMap(Object.fromEntries(channelIdByKey.entries()));
@@ -512,6 +289,7 @@ export default function OmsOrderCreator({
         if (enforceSelectionFilter && !allowedSkusByProductId.has(prod.id)) continue;
         const skuRestriction = allowedSkusByProductId.get(prod.id);
         const current = prod.masterData.current;
+        const staged = prod.masterData.staged;
         if (!current) continue;
         const gov = extractProductGovernanceMeta(prod);
         const ptInfo = (prod.productType?.id && typeMap.get(prod.productType.id)) || {
@@ -523,6 +301,7 @@ export default function OmsOrderCreator({
         const prodName = localized(current.name) !== '—' ? localized(current.name) : prod.key || prod.id;
 
         const allCurrentVariants = [current.masterVariant, ...(current.variants || [])];
+        const allStagedVariants = staged ? [staged.masterVariant, ...(staged.variants || [])] : [];
         const hasMultipleVariants = allCurrentVariants.filter(v => Boolean(v?.sku)).length > 1;
 
         for (const variant of allCurrentVariants) {
@@ -530,8 +309,31 @@ export default function OmsOrderCreator({
           if (!sku) continue;
           if (skuRestriction && skuRestriction !== 'ALL' && !skuRestriction.has(sku)) continue;
 
-          const bestPrice = resolveBestVariantPrice(variant.prices, preset.currency, preset.defaultCountry, preferredDistChannelIds);
-          if (!bestPrice) continue;
+          const stagedVariant = allStagedVariants.find(sv => sv && (sv.id === variant.id || sv.sku === sku));
+          const diag = diagnoseVariantStorePricing({
+            currentPrices: variant.prices,
+            stagedPrices: stagedVariant?.prices,
+            currency: preset.currency,
+            country: preset.defaultCountry,
+            preferredChannelIds: preferredDistChannelIds,
+          });
+
+          // When fallback mode runs without explicit Store ProductSelection membership, keep unrelated currency items out
+          if (!enforceSelectionFilter && diag.status !== 'sellable') continue;
+
+          let unitCentAmount = 0;
+          let matchedChannelId: string | undefined;
+          let priceDiagnosticLabel: string | undefined;
+          if (diag.status === 'sellable') {
+            unitCentAmount = diag.centAmount;
+            matchedChannelId = diag.channelId;
+          } else if (diag.status === 'staged_only') {
+            priceDiagnosticLabel = `Staged ${preset.currency} unpublished (${formatOmsMoney(diag.stagedCentAmount, preset.currency, 2)})`;
+          } else if (diag.status === 'other_currency_only') {
+            priceDiagnosticLabel = `No ${preset.currency} price (${formatOmsMoney(diag.fallbackCentAmount, diag.fallbackCurrency, 2)} only)`;
+          } else {
+            priceDiagnosticLabel = `No fixed ${preset.currency} price`;
+          }
 
           const vGov = gov.variants.find(v => v.sku === sku || v.id === variant.id);
           const isDigital =
@@ -592,9 +394,11 @@ export default function OmsOrderCreator({
             isDigital,
             productQuota: vGov?.productQuota ?? null,
             eligibleMethods,
-            unitCentAmount: bestPrice.centAmount,
+            unitCentAmount,
             currencyCode: preset.currency,
-            ...(bestPrice.channelId && {matchedChannelId: bestPrice.channelId}),
+            ...(matchedChannelId && {matchedChannelId}),
+            priceStatus: diag.status,
+            ...(priceDiagnosticLabel && {priceDiagnosticLabel}),
             regionalStockByChannel,
             localAvailableStock: localAvailable,
             totalAvailableStock,
@@ -602,8 +406,11 @@ export default function OmsOrderCreator({
         }
       }
 
-      // Put flagship Rosewood target operating-model products at the top of the location list for immediate access
+      // Put sellable flagship Rosewood target operating-model products at the top of the location list for immediate access
       rows.sort((a, b) => {
+        const aSellable = a.priceStatus === 'sellable' ? 0 : 1;
+        const bSellable = b.priceStatus === 'sellable' ? 0 : 1;
+        if (aSellable !== bSellable) return aSellable - bSellable;
         const aTarget = /^(RW-GLB-|PROP-)/.test(a.sku) ? 0 : 1;
         const bTarget = /^(RW-GLB-|PROP-)/.test(b.sku) ? 0 : 1;
         return aTarget - bTarget || a.productName.localeCompare(b.productName) || a.sku.localeCompare(b.sku);
@@ -614,11 +421,16 @@ export default function OmsOrderCreator({
     } finally {
       setLoading(false);
     }
-  }, [api, storeKey]);
+  }, [api, lockedStoreKey, storeKey]);
 
   useEffect(() => {
     void loadStoreCatalog();
   }, [loadStoreCatalog]);
+
+  const unpricedTotalCount = useMemo(
+    () => catalogRows.filter(r => r.priceStatus !== 'sellable').length,
+    [catalogRows]
+  );
 
   const categoryOptions = useMemo(() => {
     const presentIds = new Set(catalogRows.flatMap(r => r.categoryIds));
@@ -636,7 +448,7 @@ export default function OmsOrderCreator({
   }, [catalogRows]);
 
   const needle = searchQuery.trim().toLowerCase();
-  const filteredRows = useMemo(
+  const matchingAllPriceStates = useMemo(
     () =>
       catalogRows.filter(row => {
         if (categoryFilter !== 'all' && !row.categoryIds.includes(categoryFilter)) return false;
@@ -650,7 +462,44 @@ export default function OmsOrderCreator({
     [catalogRows, categoryFilter, needle, productTypeFilter]
   );
 
+  const hiddenUnpricedMatchCount = useMemo(
+    () => (showUnpricedItems ? 0 : matchingAllPriceStates.filter(r => r.priceStatus !== 'sellable').length),
+    [matchingAllPriceStates, showUnpricedItems]
+  );
+
+  const filteredRows = useMemo(
+    () => (showUnpricedItems ? matchingAllPriceStates : matchingAllPriceStates.filter(r => r.priceStatus === 'sellable')),
+    [matchingAllPriceStates, showUnpricedItems]
+  );
+
+  const totalPages = Math.max(1, Math.ceil(filteredRows.length / CATALOG_PAGE_SIZE));
+  const safePage = Math.min(catalogPage, totalPages - 1);
+  const pagedRows = useMemo(
+    () => filteredRows.slice(safePage * CATALOG_PAGE_SIZE, (safePage + 1) * CATALOG_PAGE_SIZE),
+    [filteredRows, safePage]
+  );
+
+  function applyKnownCustomer(emailValue: string) {
+    setSelectedCustomerEmail(emailValue);
+    if (!emailValue) return;
+    const chosen = knownCustomers.find(c => c.email === emailValue);
+    if (!chosen) return;
+    setCustomerEmail(chosen.email);
+    setFirstName(chosen.firstName);
+    setLastName(chosen.lastName);
+    if (allowedStoreCountries.length === 0 || allowedStoreCountries.includes(chosen.country)) {
+      if (COUNTRY_LABELS[chosen.country]) setShippingCountry(chosen.country);
+    }
+    if (chosen.city) setCity(chosen.city);
+    if (chosen.streetName) setStreetName(chosen.streetName);
+    if (chosen.postalCode) setPostalCode(chosen.postalCode);
+  }
+
   function addItemToDraftCart(row: StoreCatalogSellableRow) {
+    if (row.priceStatus !== 'sellable') {
+      setError(`Cannot add ${row.sku}: ${row.priceDiagnosticLabel || 'No published price in Store currency.'}`);
+      return;
+    }
     const rawQty = quantities[row.sku] || '1';
     const qty = Number(rawQty);
     if (!Number.isSafeInteger(qty) || qty <= 0) {
@@ -760,7 +609,7 @@ export default function OmsOrderCreator({
     <Spacings.Stack scale="l">
       <Section
         title="Assisted Order Creation · Store Assortment Catalog"
-        subtitle="Browse full location-eligible product list, search by Product Name or SKU, filter by Category, and auto-generate split Delivery Orders"
+        subtitle="Browse full location-eligible product list, search by Product Name or SKU, filter by Category / Product Type, and auto-generate split Delivery Orders"
         actions={<SecondaryButton label="Reload Store Catalog" isDisabled={loading || submitting} onClick={() => void loadStoreCatalog()} />}
       >
         <Notice error={error} message={message} />
@@ -774,19 +623,20 @@ export default function OmsOrderCreator({
             options={[
               {value: 'rosewood-hk', label: STORE_PRESETS['rosewood-hk'].label},
               {value: 'rosewood-munich', label: STORE_PRESETS['rosewood-munich'].label},
+              {value: 'rosewood-london', label: STORE_PRESETS['rosewood-london'].label},
               {value: 'rosewood-global', label: STORE_PRESETS['rosewood-global'].label},
               {value: 'rosewood-us', label: STORE_PRESETS['rosewood-us'].label},
             ]}
             onChange={e => {
-              const next = e.target.value as StoreCatalogPreset['key'];
+              const next = e.target.value as StorePresetKey;
               setStoreKey(next);
               setCart([]);
             }}
           />
           <TextField
             name="assisted-product-search"
-            title="Search as Filter (Product Name, SKU or Key)"
-            placeholder="Type product name (e.g. Candle, Cake, Gift)..."
+            title="Search by Product Name, SKU or Key"
+            placeholder="Type product name (e.g. Bois Cachemire, Candle, Cake, Gift)..."
             value={searchQuery}
             onChange={e => setSearchQuery(e.target.value)}
           />
@@ -806,21 +656,57 @@ export default function OmsOrderCreator({
           />
         </div>
 
+        <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10}}>
+          <label style={{display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 13, color: '#344054', cursor: 'pointer'}}>
+            <input
+              type="checkbox"
+              checked={showUnpricedItems}
+              onChange={e => setShowUnpricedItems(e.target.checked)}
+            />
+            <span>
+              Include Unpriced / Staged-Only Assortment Items ({unpricedTotalCount})
+            </span>
+          </label>
+          {(searchQuery || categoryFilter !== 'all' || productTypeFilter !== 'all') && (
+            <SecondaryButton
+              label="Reset Search & Filters"
+              isDisabled={loading}
+              onClick={() => {
+                setSearchQuery('');
+                setCategoryFilter('all');
+                setProductTypeFilter('all');
+              }}
+            />
+          )}
+        </div>
+
         {loading ? (
           <LoadingSpinner />
         ) : filteredRows.length === 0 ? (
-          <ContentNotification type="info">
-            No eligible products in {preset.label} matched the current Product Name / Category filter.
-          </ContentNotification>
+          <Spacings.Stack scale="s">
+            <ContentNotification type="info">
+              {hiddenUnpricedMatchCount > 0
+                ? `No sellable ${preset.currency}-priced products matched, but ${hiddenUnpricedMatchCount} Store-assortment item(s) matched with unpublished Staged prices or missing ${preset.currency} prices.`
+                : `No eligible products in ${preset.label} matched the current Product Name / Category filter.`}
+            </ContentNotification>
+            {hiddenUnpricedMatchCount > 0 && (
+              <Spacings.Inline>
+                <SecondaryButton
+                  label={`Show ${hiddenUnpricedMatchCount} Unpriced / Staged-Only Item(s)`}
+                  onClick={() => setShowUnpricedItems(true)}
+                />
+              </Spacings.Inline>
+            )}
+          </Spacings.Stack>
         ) : (
           <React.Fragment>
             <Text.Detail>
-              Showing {Math.min(filteredRows.length, 40)} of {filteredRows.length} eligible items for <strong>{preset.label}</strong>. All
-              items carry a verified commercetools Tax Category and Store-scoped price.
+              Showing {safePage * CATALOG_PAGE_SIZE + 1}–{Math.min((safePage + 1) * CATALOG_PAGE_SIZE, filteredRows.length)} of{' '}
+              {filteredRows.length} matching items for <strong>{preset.label}</strong> (Page {safePage + 1} of {totalPages}).
             </Text.Detail>
             <DataTable<StoreCatalogSellableRow>
               isCondensed
-              rows={filteredRows.slice(0, 40)}
+              rows={pagedRows}
               columns={[
                 {key: 'product', label: 'Product Name & Variant'},
                 {key: 'category', label: 'Category'},
@@ -856,6 +742,14 @@ export default function OmsOrderCreator({
                   return row.categoryLabels.length ? row.categoryLabels.join(' · ') : 'Uncategorized';
                 }
                 if (col.key === 'price') {
+                  if (row.priceStatus !== 'sellable') {
+                    return (
+                      <StatusPill
+                        label={row.priceDiagnosticLabel || `Missing ${preset.currency} price`}
+                        tone={row.priceStatus === 'staged_only' ? 'warning' : 'critical'}
+                      />
+                    );
+                  }
                   return <strong>{formatOmsMoney(row.unitCentAmount, row.currencyCode, 2)}</strong>;
                 }
                 if (col.key === 'availability') {
@@ -896,6 +790,7 @@ export default function OmsOrderCreator({
                   );
                 }
                 const outOfStock = !row.isDigital && row.totalAvailableStock <= 0;
+                const unpriced = row.priceStatus !== 'sellable';
                 return (
                   <span style={{display: 'inline-flex', alignItems: 'center', gap: 6}}>
                     <input
@@ -903,19 +798,36 @@ export default function OmsOrderCreator({
                       min={1}
                       aria-label={`Quantity for ${row.sku}`}
                       value={quantities[row.sku] ?? '1'}
-                      disabled={outOfStock || !canManage || submitting}
+                      disabled={unpriced || outOfStock || !canManage || submitting}
                       onChange={e => setQuantities(prev => ({...prev, [row.sku]: e.target.value}))}
                       style={{width: 56, padding: '4px 6px', borderRadius: 6, border: '1px solid #d0d5dd', fontSize: 12}}
                     />
                     <SecondaryButton
-                      label="Add"
-                      isDisabled={outOfStock || !canManage || submitting}
+                      label={unpriced ? 'Unpriced' : 'Add'}
+                      isDisabled={unpriced || outOfStock || !canManage || submitting}
                       onClick={() => addItemToDraftCart(row)}
                     />
                   </span>
                 );
               }}
             />
+            {totalPages > 1 && (
+              <Spacings.Inline alignItems="center">
+                <SecondaryButton
+                  label="Previous Page"
+                  isDisabled={safePage === 0}
+                  onClick={() => setCatalogPage(p => Math.max(0, p - 1))}
+                />
+                <Text.Body>
+                  Page {safePage + 1} of {totalPages}
+                </Text.Body>
+                <SecondaryButton
+                  label="Next Page"
+                  isDisabled={safePage >= totalPages - 1}
+                  onClick={() => setCatalogPage(p => Math.min(totalPages - 1, p + 1))}
+                />
+              </Spacings.Inline>
+            )}
           </React.Fragment>
         )}
       </Section>
@@ -955,6 +867,22 @@ export default function OmsOrderCreator({
               );
             }}
           />
+        )}
+
+        {knownCustomers.length > 0 && (
+          <div style={{maxWidth: 480}}>
+            <SelectField
+              name="assisted-known-customer"
+              title="Quick-Fill Known Customer (From Recent Orders)"
+              value={selectedCustomerEmail}
+              isDisabled={!canManage || submitting}
+              options={[
+                {value: '', label: 'Manual Entry / New Customer'},
+                ...knownCustomers.map(c => ({value: c.email, label: c.label})),
+              ]}
+              onChange={e => applyKnownCustomer(String(e.target.value || ''))}
+            />
+          </div>
         )}
 
         <div style={{display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 12}}>
@@ -1003,6 +931,13 @@ export default function OmsOrderCreator({
             value={streetName}
             isDisabled={!canManage || submitting}
             onChange={e => setStreetName(e.target.value)}
+          />
+          <TextField
+            name="assisted-postal-code"
+            title="Postal Code"
+            value={postalCode}
+            isDisabled={!canManage || submitting}
+            onChange={e => setPostalCode(e.target.value)}
           />
         </div>
 

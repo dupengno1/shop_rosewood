@@ -57,3 +57,28 @@ test('Store-fenced order queries and Store directory lookups are read-only',()=>
  assert.throws(()=>validateCommerceRequest('carts',{currency:'HKD',country:'HK',lineItems:[],shippingAddress:{country:'HK'}}));
  assert.throws(()=>validateCommerceRequest('carts',{currency:'HKD',country:'HK',lineItems:[{sku:'RW-GLB-CANDLE-001',quantity:1}],shippingAddress:{country:'HK'},unexpectedField:true}));
 });
+
+test('Store-scoped ProductTailoring reads, copy-from-global initialization and versioned publish mutations are enforced',()=>{
+ assert.doesNotThrow(()=>validateCommerceRequest(`product-tailoring?where=product(id%3D%22${key}%22)`));
+ assert.doesNotThrow(()=>validateCommerceRequest(`in-store/key=rosewood-hk/product-tailoring?where=product(id%3D%22${key}%22)&limit=1`));
+ assert.doesNotThrow(()=>validateCommerceRequest('in-store/key=rosewood-hk/product-tailoring',{
+  product:{typeId:'product',id:key},
+  name:{en:'Bois Cachemire Signature Candle','zh-TW':'Bois Cachemire HK'},
+  description:{en:'Rosewood signature scent'},
+  publish:true,
+ }));
+ assert.doesNotThrow(()=>validateCommerceRequest(`in-store/key=rosewood-hk/products/${key}/product-tailoring`,{
+  version:1,
+  actions:[
+   {action:'setName',name:{en:'Bois Cachemire Signature Candle'},staged:true},
+   {action:'publish'},
+  ],
+ }));
+ assert.doesNotThrow(()=>validateCommerceRequest(`product-tailoring/${key}`,{
+  version:2,
+  actions:[{action:'publish'}],
+ }));
+ assert.throws(()=>validateCommerceRequest('in-store/key=other-tenant/product-tailoring',{product:{typeId:'product',id:key}}));
+ assert.throws(()=>validateCommerceRequest('in-store/key=rosewood-hk/product-tailoring',{product:{typeId:'order',id:key}}));
+ assert.throws(()=>validateCommerceRequest(`product-tailoring/${key}`,{version:1,actions:[{action:'deleteEverything'}]}));
+});

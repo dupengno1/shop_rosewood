@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {
   parseHostUrl, productQuality, fulfillmentLines, buildDeliveryAction,
   inventoryChange, errorMessage, extractProductGovernanceMeta, resolveProductEditPermissions,
-  type ProductResource, type OrderResource,
+  mergeGlobalAndStoreTailoringDraft,
+  type ProductResource, type OrderResource, type ProductTailoringResource,
 } from './domain';
 
 const project = 'rosewood-shop-demorosewood-shop-demo';
@@ -22,6 +23,55 @@ test('host context supports product root, variant inventory and order pages and 
   assert.equal(parseHostUrl(`${origin}/${project}/products/not-an-id`, project).kind, 'unsupported');
   assert.equal(parseHostUrl('not a URL', project).kind, 'unsupported');
   assert.equal(parseHostUrl(`http://localhost:3001/${project}/products/${id}`, project).kind, 'product');
+  assert.equal(parseHostUrl(`${origin}/${project}/products/${id}?storeKey=rosewood-hk`, project).storeKey, 'rosewood-hk');
+  assert.equal(parseHostUrl(`${origin}/${project}/products/${id}?storeKey=../bad`, project).storeKey, undefined);
+});
+
+test('mergeGlobalAndStoreTailoringDraft pre-fills blank Store locales from Global Product and flags unpublished tailoring diffs', () => {
+  const globalProd: ProductResource = {
+    masterData: {
+      published: true,
+      staged: {
+        name: {
+          en: 'Bois Cachemire Signature Candle',
+          'zh-CN': 'Bois Cachemire Signature Candle',
+          'zh-TW': 'Bois Cachemire Signature Candle',
+        },
+        description: {
+          en: 'Created by L OBJET, signature Rosewood candle.',
+        },
+      },
+    },
+  };
+  const emptyMerged = mergeGlobalAndStoreTailoringDraft(globalProd, null);
+  assert.equal(emptyMerged.tailoringExists, false);
+  assert.equal(emptyMerged.hasUnfilledNativeStoreFields, true);
+  assert.equal(emptyMerged.name.en, 'Bois Cachemire Signature Candle');
+  assert.equal(emptyMerged.name['zh-TW'], 'Bois Cachemire Signature Candle');
+  assert.equal(emptyMerged.nameSources.en, 'copied-from-global');
+  assert.equal(emptyMerged.description['zh-TW'], 'Created by L OBJET, signature Rosewood candle.');
+
+  const partialTailoring: ProductTailoringResource = {
+    id: '1e1c1b45-a930-4fdd-aa33-e30ac5aa222b',
+    version: 1,
+    store: { key: 'rosewood-hk' },
+    published: false,
+    hasStagedChanges: true,
+    current: {},
+    staged: {
+      name: { 'zh-TW': 'Bois Cachemire \u7470\u9e97\u9999\u6c1b\u881f\u71ed' },
+      description: { 'zh-TW': 'HK Traditional Chinese tailored description' },
+    },
+  };
+  const partialMerged = mergeGlobalAndStoreTailoringDraft(globalProd, partialTailoring);
+  assert.equal(partialMerged.tailoringExists, true);
+  assert.equal(partialMerged.tailoringNeedsPublish, true);
+  assert.equal(partialMerged.hasUnfilledNativeStoreFields, true);
+  assert.equal(partialMerged.name.en, 'Bois Cachemire Signature Candle');
+  assert.equal(partialMerged.nameSources.en, 'copied-from-global');
+  assert.equal(partialMerged.name['zh-TW'], 'Bois Cachemire \u7470\u9e97\u9999\u6c1b\u881f\u71ed');
+  assert.equal(partialMerged.nameSources['zh-TW'], 'store-tailored');
+  assert.ok(partialMerged.diffs.some(d => d.field === 'storeTailoring.name'));
 });
 
 test('inventory detail host context binds the exact inventory entry ID independently of product or SKU', () => {

@@ -86,9 +86,10 @@ export default function Routes() {
           </Section>
         ) : context.kind === 'product' && context.id ? (
           <ProductPanel
-            key={`${context.id}:${context.variantId || ''}`}
+            key={`${context.id}:${context.variantId || ''}:${context.storeKey || ''}`}
             id={context.id}
             variantId={context.variantId}
+            hostStoreKey={context.storeKey}
             nativeUrl={context.nativeUrl || hostUrl}
             canManage={canManage}
             canEditPrices={canEditPrices}

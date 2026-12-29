@@ -15,19 +15,28 @@ import {
   extractProductGovernanceMeta,
   formatFulfilmentMethodLabel,
   formatProductTypeLabel,
+  mergeGlobalAndStoreTailoringDraft,
   productQuality,
   resolveProductEditPermissions,
   type FulfilmentMethodKey,
+  type ProductTailoringResource,
 } from './domain';
 import {CodeBadge, KeyValueGrid, NativeLink, Notice, Section, StatusPill, SubNavTabs} from './shared';
 import InventoryPanel from './inventory-panel';
 import type {InventoryOperatorPolicy} from './inventory-adjustment';
-import {ProductOperationsDetail} from './product-operations';
+import {BulkProductUploadSection, ProductOperationsDetail} from './product-operations';
 import {productOperationalData} from './operations-data';
 import PricePanel from './price-panel';
 
-type ProductSectionTab = 'all' | 'assortment' | 'pricing' | 'publishing' | 'inventory';
+type ProductSectionTab = 'all' | 'assortment' | 'pricing' | 'publishing' | 'inventory' | 'bulk';
 type PromotionRow = {id: string; key?: string; name: string; summary: string; scopeLabel: string; predicate?: string};
+
+const STORE_TAILORING_OPTIONS = [
+  {value: 'rosewood-hk', label: 'Rosewood Hong Kong (rosewood-hk)'},
+  {value: 'rosewood-munich', label: 'Rosewood Munich (rosewood-munich)'},
+  {value: 'rosewood-london', label: 'Rosewood London (rosewood-london)'},
+  {value: 'rosewood-global', label: 'Global B2C (rosewood-global)'},
+];
 
 function humanizePromotionScope(predicate?: string): string {
   const raw = String(predicate || '').trim();
@@ -43,6 +52,7 @@ function humanizePromotionScope(predicate?: string): string {
 export default function ProductPanel({
   id,
   variantId,
+  hostStoreKey,
   nativeUrl,
   canManage,
   canEditPrices = false,
@@ -52,6 +62,7 @@ export default function ProductPanel({
 }: {
   id: string;
   variantId?: number;
+  hostStoreKey?: string;
   nativeUrl: string;
   canManage: boolean;
   canEditPrices?: boolean;
@@ -68,6 +79,16 @@ export default function ProductPanel({
   const [selected, setSelected] = useState(variantId ? String(variantId) : '');
   const [localEditOpen, setLocalEditOpen] = useState(false), [draftNameEn, setDraftNameEn] = useState(''), [draftDescEn, setDraftDescEn] = useState(''), [draftMethods, setDraftMethods] = useState<FulfilmentMethodKey[]>([]);
   const [promotions, setPromotions] = useState<PromotionRow[] | null>(null), [promoLoading, setPromoLoading] = useState(false);
+  const [targetStoreKey, setTargetStoreKey] = useState<string>(hostStoreKey || 'rosewood-hk');
+  const [storeTailoring, setStoreTailoring] = useState<ProductTailoringResource | null>(null);
+  const [tailoringLoadedForStore, setTailoringLoadedForStore] = useState<string | null>(null);
+  const [tailoringLoading, setTailoringLoading] = useState(false);
+  const [tailoringEditOpen, setTailoringEditOpen] = useState(false);
+  const [tailorNameEn, setTailorNameEn] = useState('');
+  const [tailorNameZhCn, setTailorNameZhCn] = useState('');
+  const [tailorNameZhTw, setTailorNameZhTw] = useState('');
+  const [tailorDescEn, setTailorDescEn] = useState('');
+  const [tailorDescZhTw, setTailorDescZhTw] = useState('');
   const saving = useRef(false);
 
   const reload = useCallback(async () => {
@@ -118,6 +139,99 @@ export default function ProductPanel({
   const effectiveCanEditB2bPrices = Boolean(capabilities?.canEditB2bPrices);
   const effectiveCanPublish = Boolean(capabilities?.canPublish);
   const effectiveCanEditMaster = Boolean(capabilities?.canEditMasterAndFulfilment);
+  const effectiveStoreKey = capabilities?.operatorStoreKey || targetStoreKey;
+  const effectiveCanEditStoreTailoring = Boolean(capabilities?.canEditStoreTailoring);
+  const mergedTailoring = product
+    ? mergeGlobalAndStoreTailoringDraft(product, tailoringLoadedForStore === effectiveStoreKey ? storeTailoring : null)
+    : null;
+
+  const loadStoreTailoring = useCallback(
+    async (storeKeyToLoad: string) => {
+      if (!storeKeyToLoad || tailoringLoading) return;
+      setTailoringLoading(true);
+      setError('');
+      try {
+        const q = new URLSearchParams({where: `product(id=${JSON.stringify(id)})`, limit: '1'});
+        const page = await api<{results?: ProductTailoringResource[]}>(
+          `in-store/key=${encodeURIComponent(storeKeyToLoad)}/product-tailoring?${q}`
+        );
+        const found = page.results?.[0] || null;
+        setStoreTailoring(found);
+        setTailoringLoadedForStore(storeKeyToLoad);
+      } catch (e) {
+        setError(errorMessage(e));
+      } finally {
+        setTailoringLoading(false);
+      }
+    },
+    [api, id, tailoringLoading]
+  );
+
+  useEffect(() => {
+    if (capabilities?.operatorStoreKey && targetStoreKey !== capabilities.operatorStoreKey) {
+      setTargetStoreKey(capabilities.operatorStoreKey);
+    }
+  }, [capabilities?.operatorStoreKey, targetStoreKey]);
+
+  useEffect(() => {
+    if (hostStoreKey && product && tailoringLoadedForStore !== hostStoreKey && !tailoringLoading) {
+      void loadStoreTailoring(hostStoreKey);
+    }
+  }, [hostStoreKey, loadStoreTailoring, product, tailoringLoadedForStore, tailoringLoading]);
+
+  async function saveStoreTailoringFromDraft(
+    customOverrides?: {name?: Record<string, string>; description?: Record<string, string>},
+    publishNow = true
+  ) {
+    if (!product || !effectiveCanEditStoreTailoring || saving.current || busy) return;
+    saving.current = true;
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      const q = new URLSearchParams({where: `product(id=${JSON.stringify(product.id)})`, limit: '1'});
+      const existingPage = await api<{results?: ProductTailoringResource[]}>(
+        `in-store/key=${encodeURIComponent(effectiveStoreKey)}/product-tailoring?${q}`
+      );
+      const existing = existingPage.results?.[0] || null;
+      const baseMerged = mergeGlobalAndStoreTailoringDraft(product, existing);
+      const nextName = {...baseMerged.name, ...(customOverrides?.name || {})};
+      const nextDesc = {...baseMerged.description, ...(customOverrides?.description || {})};
+
+      let updated: ProductTailoringResource;
+      if (!existing) {
+        updated = await api<ProductTailoringResource>(`in-store/key=${encodeURIComponent(effectiveStoreKey)}/product-tailoring`, {
+          product: {typeId: 'product', id: product.id},
+          name: nextName,
+          ...(Object.keys(nextDesc).length > 0 ? {description: nextDesc} : {}),
+          publish: publishNow,
+        });
+      } else {
+        const actions: Array<Record<string, unknown>> = [{action: 'setName', name: nextName, staged: true}];
+        if (Object.keys(nextDesc).length > 0) {
+          actions.push({action: 'setDescription', description: nextDesc, staged: true});
+        }
+        if (publishNow) actions.push({action: 'publish'});
+        updated = await api<ProductTailoringResource>(
+          `in-store/key=${encodeURIComponent(effectiveStoreKey)}/products/${encodeURIComponent(product.id)}/product-tailoring`,
+          {version: existing.version, actions}
+        );
+      }
+      setStoreTailoring(updated);
+      setTailoringLoadedForStore(effectiveStoreKey);
+      setTailoringEditOpen(false);
+      setMessage(
+        publishNow
+          ? `Store product information for ${effectiveStoreKey} initialized from Global defaults, saved, and published. Refresh the native Merchant Center page to view pre-filled Store fields.`
+          : `Staged Store product information saved for ${effectiveStoreKey}.`
+      );
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      saving.current = false;
+      setBusy(false);
+    }
+  }
 
   async function inspectActivePromotions() {
     if (!product || promoLoading) return;
@@ -237,17 +351,36 @@ export default function ProductPanel({
   }
 
   async function publish() {
-    if (!effectiveCanPublish || saving.current || !product || !quality?.readyToPublish || !preview || !confirmed || needsReload) return;
+    const canPublishProductNow = Boolean(effectiveCanPublish && product && quality?.readyToPublish && (product.masterData.hasStagedChanges || !product.masterData.published));
+    const canPublishTailoringNow = Boolean(
+      effectiveCanEditStoreTailoring &&
+        tailoringLoadedForStore === effectiveStoreKey &&
+        storeTailoring &&
+        mergedTailoring?.tailoringNeedsPublish
+    );
+    if ((!canPublishProductNow && !canPublishTailoringNow) || saving.current || !product || !preview || !confirmed || needsReload) return;
     saving.current = true;
     setBusy(true);
     setError('');
     setMessage('');
     try {
-      const result = await api<Product>(`products/${id}`, {version: product.version, actions: [{action: 'publish'}]});
-      setProduct(result);
+      const publishedTargets: string[] = [];
+      if (canPublishProductNow) {
+        const result = await api<Product>(`products/${id}`, {version: product.version, actions: [{action: 'publish'}]});
+        setProduct(result);
+        publishedTargets.push('Global Product (including prices)');
+      }
+      if (canPublishTailoringNow && storeTailoring) {
+        const updatedTailoring = await api<ProductTailoringResource>(
+          `in-store/key=${encodeURIComponent(effectiveStoreKey)}/products/${encodeURIComponent(product.id)}/product-tailoring`,
+          {version: storeTailoring.version, actions: [{action: 'publish'}]}
+        );
+        setStoreTailoring(updatedTailoring);
+        publishedTargets.push(`Store Tailoring (${effectiveStoreKey})`);
+      }
       setPreview(false);
       setConfirmed(false);
-      setMessage('The reviewed version has been published. Refresh the native page to see it.');
+      setMessage(`Published ${publishedTargets.join(' and ')}. Refresh the native page and storefront to view live changes.`);
     } catch (e) {
       setError(errorMessage(e));
       setNeedsReload(true);
@@ -300,6 +433,17 @@ export default function ProductPanel({
   const showPricing = activeTab === 'all' || activeTab === 'pricing';
   const showPublishing = activeTab === 'all' || activeTab === 'publishing';
   const showInventory = mode === 'all' && (activeTab === 'all' || activeTab === 'inventory');
+  const showBulk = activeTab === 'bulk';
+  const combinedDiffs = [
+    ...quality.diffs,
+    ...(tailoringLoadedForStore === effectiveStoreKey && mergedTailoring ? mergedTailoring.diffs : []),
+  ];
+  const hasPendingTailoringPublish = Boolean(
+    effectiveCanEditStoreTailoring && tailoringLoadedForStore === effectiveStoreKey && mergedTailoring?.tailoringNeedsPublish
+  );
+  const hasPendingProductPublish = Boolean(
+    effectiveCanPublish && quality.readyToPublish && (product.masterData.hasStagedChanges || !product.masterData.published)
+  );
 
   return (
     <Spacings.Stack scale="l">
@@ -422,12 +566,32 @@ export default function ProductPanel({
         onChange={setActiveTab}
         options={[
           {value: 'all', label: 'All Sections'},
-          {value: 'assortment', label: 'Assortment & Content'},
+          {value: 'assortment', label: 'Assortment & Store Copy'},
           {value: 'pricing', label: 'Pricing & Promotions'},
-          {value: 'publishing', label: 'Quality & Publishing', count: quality.diffs.length},
+          {value: 'publishing', label: 'Quality & Publishing', count: combinedDiffs.length},
           ...(mode === 'all' ? [{value: 'inventory' as const, label: 'Warehouse Stock'}] : []),
+          {value: 'bulk', label: 'Bulk Upload / Update (.xlsx)'},
         ]}
       />
+
+      {showBulk && (
+        <Section
+          title="Bulk Product Upload & Store Tailoring Upsert"
+          subtitle="Create new products or batch-update existing SKUs, multi-currency prices, and Store-localized product copy via Excel (.xlsx) or CSV"
+        >
+          <BulkProductUploadSection
+            canManage={canManage}
+            inventoryPolicy={inventoryPolicy}
+            defaultStoreKey={hostStoreKey || capabilities?.operatorStoreKey || null}
+            initiallyOpen
+            disabled={busy || loading}
+            onCompleted={() => {
+              void reload();
+              if (tailoringLoadedForStore) void loadStoreTailoring(tailoringLoadedForStore);
+            }}
+          />
+        </Section>
+      )}
 
       {showAssortment && capabilities?.canToggleCuratedAssortment && capabilities.curatedSelectionKey && (
         <Section
@@ -559,6 +723,210 @@ export default function ProductPanel({
         </Section>
       )}
 
+      {showAssortment && governance?.productOrigin !== 'property' && (
+        <Section
+          title="Store-Specific Product Information (Default Copy from Global)"
+          subtitle="Pre-fill blank native Store fields from Global Product defaults, edit localized Store copy (EN / ZH-CN / ZH-TW), and publish Store Tailoring"
+          badge={<CodeBadge>{effectiveStoreKey}</CodeBadge>}
+          actions={
+            <SecondaryButton
+              label={tailoringLoading ? 'Loading Store Copy…' : `Inspect Store Copy (${effectiveStoreKey})`}
+              isDisabled={busy || loading || tailoringLoading}
+              onClick={() => void loadStoreTailoring(effectiveStoreKey)}
+            />
+          }
+        >
+          <Spacings.Stack scale="m">
+            {!capabilities?.operatorStoreKey && (
+              <div style={{maxWidth: 340}}>
+                <SelectField
+                  title="Target Store Context"
+                  name="tailoring-store-key"
+                  value={effectiveStoreKey}
+                  options={STORE_TAILORING_OPTIONS}
+                  isDisabled={busy || tailoringLoading}
+                  onChange={e => {
+                    const nextStore = String(e.target.value);
+                    setTargetStoreKey(nextStore);
+                    setTailoringEditOpen(false);
+                  }}
+                />
+              </div>
+            )}
+
+            {tailoringLoadedForStore !== effectiveStoreKey ? (
+              <Text.Detail>
+                Select &ldquo;Inspect Store Copy ({effectiveStoreKey})&rdquo; (or open this panel from a native{' '}
+                <CodeBadge>?storeKey={effectiveStoreKey}</CodeBadge> URL) to inspect Store Product Tailoring, pre-fill blank Store fields
+                from the Global Product, and publish Store-specific product names or descriptions.
+              </Text.Detail>
+            ) : (
+              <Spacings.Stack scale="m">
+                <div style={{display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap'}}>
+                  <StatusPill
+                    label={
+                      !mergedTailoring?.tailoringExists
+                        ? 'Native Store Fields Blank (Using Global Fallback)'
+                        : mergedTailoring.tailoringPublished && !mergedTailoring.tailoringHasStagedChanges
+                          ? 'Store Tailoring Published'
+                          : 'Modified · Unpublished Store Tailoring'
+                    }
+                    tone={
+                      !mergedTailoring?.tailoringExists
+                        ? 'info'
+                        : mergedTailoring.tailoringPublished && !mergedTailoring.tailoringHasStagedChanges
+                          ? 'success'
+                          : 'warning'
+                    }
+                  />
+                  {mergedTailoring?.hasUnfilledNativeStoreFields && (
+                    <StatusPill label="Default Global Copy Ready to Pre-fill" tone="brand" />
+                  )}
+                </div>
+
+                {mergedTailoring?.tailoringNeedsPublish && (
+                  <ContentNotification type="warning">
+                    Store <CodeBadge>{effectiveStoreKey}</CodeBadge> has unpublished Product Tailoring changes (status:{' '}
+                    <strong>Modified</strong>). The storefront queries published data only. Publish Store Tailoring below (and ensure any
+                    staged Product prices are also published) for changes to appear on the storefront.
+                  </ContentNotification>
+                )}
+
+                {mergedTailoring?.hasUnfilledNativeStoreFields && (
+                  <ContentNotification type="info">
+                    Native Merchant Center displays blank input boxes when Store Tailoring locales have not been initialized yet. Use{' '}
+                    <strong>Copy Global Info to Store &amp; Publish</strong> below to pre-fill all blank Store locales from the Global
+                    Product while preserving any existing Store-localized overrides.
+                  </ContentNotification>
+                )}
+
+                <KeyValueGrid
+                  items={[
+                    {
+                      label: `EN Name (${mergedTailoring?.nameSources.en === 'store-tailored' ? 'Store Tailored' : 'Global Default'})`,
+                      value: mergedTailoring?.name.en || '—',
+                    },
+                    {
+                      label: `ZH-TW Name (${mergedTailoring?.nameSources['zh-TW'] === 'store-tailored' ? 'Store Tailored' : 'Global Default'})`,
+                      value: mergedTailoring?.name['zh-TW'] || '—',
+                    },
+                    {
+                      label: `ZH-CN Name (${mergedTailoring?.nameSources['zh-CN'] === 'store-tailored' ? 'Store Tailored' : 'Global Default'})`,
+                      value: mergedTailoring?.name['zh-CN'] || '—',
+                    },
+                  ]}
+                />
+
+                {effectiveCanEditStoreTailoring && !tailoringEditOpen && (
+                  <Spacings.Inline>
+                    <PrimaryButton
+                      label={`Copy Global Info to Store & Publish (${effectiveStoreKey})`}
+                      isDisabled={busy || tailoringLoading}
+                      onClick={() => void saveStoreTailoringFromDraft(undefined, true)}
+                    />
+                    <SecondaryButton
+                      label="Edit Store-Localized Name & Description"
+                      isDisabled={busy || tailoringLoading}
+                      onClick={() => {
+                        setTailorNameEn(mergedTailoring?.name.en || '');
+                        setTailorNameZhCn(mergedTailoring?.name['zh-CN'] || '');
+                        setTailorNameZhTw(mergedTailoring?.name['zh-TW'] || '');
+                        setTailorDescEn(mergedTailoring?.description.en || '');
+                        setTailorDescZhTw(mergedTailoring?.description['zh-TW'] || '');
+                        setTailoringEditOpen(true);
+                      }}
+                    />
+                  </Spacings.Inline>
+                )}
+
+                {effectiveCanEditStoreTailoring && tailoringEditOpen && (
+                  <div style={{padding: '14px 16px', background: '#f9fafb', border: '1px solid #eaecf0', borderRadius: 8}}>
+                    <Spacings.Stack scale="m">
+                      <TextField
+                        name="tailor-name-en"
+                        title="Store Product Name (EN · pre-filled from Global if blank)"
+                        value={tailorNameEn}
+                        isDisabled={busy}
+                        onChange={e => setTailorNameEn(e.target.value)}
+                      />
+                      <TextField
+                        name="tailor-name-zh-tw"
+                        title="Store Product Name (ZH-TW · Traditional Chinese / HK)"
+                        value={tailorNameZhTw}
+                        isDisabled={busy}
+                        onChange={e => setTailorNameZhTw(e.target.value)}
+                      />
+                      <TextField
+                        name="tailor-name-zh-cn"
+                        title="Store Product Name (ZH-CN · Simplified Chinese)"
+                        value={tailorNameZhCn}
+                        isDisabled={busy}
+                        onChange={e => setTailorNameZhCn(e.target.value)}
+                      />
+                      <div>
+                        <label
+                          htmlFor="tailor-desc-en"
+                          style={{display: 'block', fontSize: 12, fontWeight: 600, color: '#344054', marginBottom: 4}}
+                        >
+                          Store Product Description (EN)
+                        </label>
+                        <textarea
+                          id="tailor-desc-en"
+                          rows={3}
+                          value={tailorDescEn}
+                          disabled={busy}
+                          onChange={e => setTailorDescEn(e.target.value)}
+                          style={{padding: '8px 10px', width: '100%', borderRadius: 6, border: '1px solid #d0d5dd', fontFamily: 'inherit', fontSize: 13}}
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="tailor-desc-zh-tw"
+                          style={{display: 'block', fontSize: 12, fontWeight: 600, color: '#344054', marginBottom: 4}}
+                        >
+                          Store Product Description (ZH-TW · Traditional Chinese / HK)
+                        </label>
+                        <textarea
+                          id="tailor-desc-zh-tw"
+                          rows={4}
+                          value={tailorDescZhTw}
+                          disabled={busy}
+                          onChange={e => setTailorDescZhTw(e.target.value)}
+                          style={{padding: '8px 10px', width: '100%', borderRadius: 6, border: '1px solid #d0d5dd', fontFamily: 'inherit', fontSize: 13}}
+                        />
+                      </div>
+                      <Spacings.Inline>
+                        <PrimaryButton
+                          label="Save & Publish Store Product Info"
+                          isDisabled={busy || !tailorNameEn.trim()}
+                          onClick={() =>
+                            void saveStoreTailoringFromDraft(
+                              {
+                                name: {
+                                  en: tailorNameEn.trim(),
+                                  ...(tailorNameZhCn.trim() ? {'zh-CN': tailorNameZhCn.trim()} : {}),
+                                  ...(tailorNameZhTw.trim() ? {'zh-TW': tailorNameZhTw.trim()} : {}),
+                                },
+                                description: {
+                                  ...(tailorDescEn.trim() ? {en: tailorDescEn.trim()} : {}),
+                                  ...(tailorDescZhTw.trim() ? {'zh-TW': tailorDescZhTw.trim()} : {}),
+                                },
+                              },
+                              true
+                            )
+                          }
+                        />
+                        <SecondaryButton label="Cancel" isDisabled={busy} onClick={() => setTailoringEditOpen(false)} />
+                      </Spacings.Inline>
+                    </Spacings.Stack>
+                  </div>
+                )}
+              </Spacings.Stack>
+            )}
+          </Spacings.Stack>
+        </Section>
+      )}
+
       {showAssortment && <ProductOperationsDetail product={product} embedded />}
 
       {showPricing && (
@@ -668,12 +1036,12 @@ export default function ProductPanel({
 
           <div style={{display: 'flex', alignItems: 'center', gap: 8}}>
             <Text.Subheadline as="h5">Published vs. Staged Differences</Text.Subheadline>
-            <StatusPill label={`${quality.diffs.length}`} tone={quality.diffs.length ? 'warning' : 'neutral'} />
+            <StatusPill label={`${combinedDiffs.length}`} tone={combinedDiffs.length ? 'warning' : 'neutral'} />
           </div>
 
-          {quality.diffs.length ? (
+          {combinedDiffs.length ? (
             <Spacings.Stack scale="xs">
-              {quality.diffs.map(diff => (
+              {combinedDiffs.map(diff => (
                 <details
                   key={diff.field}
                   style={{padding: '8px 12px', border: '1px solid #eaecf0', borderRadius: 6, background: '#f9fafb'}}
@@ -696,10 +1064,10 @@ export default function ProductPanel({
             <Text.Detail>No unpublished staged content differences detected.</Text.Detail>
           )}
 
-          {!effectiveCanPublish && (
+          {!effectiveCanPublish && !hasPendingTailoringPublish && (
             <Text.Detail>
               {capabilities?.isPropertyAdminView
-                ? 'Read-only: Property Administrators cannot publish or override products outside their property.'
+                ? 'Read-only: Property Administrators cannot publish or override global master products outside Store Tailoring.'
                 : governance?.productOrigin === 'property'
                   ? 'Read-only: Property-exclusive products are published exclusively by the owning Property Administrator.'
                   : 'Publication requires the separate Publishing permission.'}
@@ -710,14 +1078,7 @@ export default function ProductPanel({
             <Spacings.Inline>
               <PrimaryButton
                 label="Review Publication"
-                isDisabled={
-                  !effectiveCanPublish ||
-                  busy ||
-                  loading ||
-                  needsReload ||
-                  !quality.readyToPublish ||
-                  (!product.masterData.hasStagedChanges && product.masterData.published)
-                }
+                isDisabled={busy || loading || needsReload || (!hasPendingProductPublish && !hasPendingTailoringPublish)}
                 onClick={() => {
                   setPreview(true);
                   setConfirmed(false);
@@ -727,8 +1088,8 @@ export default function ProductPanel({
           ) : (
             <Spacings.Stack scale="m">
               <ContentNotification type="warning">
-                Publish version {product.version} with all staged changes, including the {quality.diffs.length} differences above. This
-                immediately updates storefront product content.
+                Publish version {product.version} staged changes ({combinedDiffs.length} difference(s) across Product and loaded Store
+                Tailoring). This immediately updates live storefront product content and pricing.
               </ContentNotification>
               <label style={{display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 13}}>
                 <input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} /> I have reviewed all
@@ -737,7 +1098,7 @@ export default function ProductPanel({
               <Spacings.Inline>
                 <PrimaryButton
                   label={busy ? 'Publishing…' : 'Confirm Publication'}
-                  isDisabled={!effectiveCanPublish || busy || !confirmed}
+                  isDisabled={(!hasPendingProductPublish && !hasPendingTailoringPublish) || busy || !confirmed}
                   onClick={() => void publish()}
                 />
                 <SecondaryButton label="Cancel" isDisabled={busy} onClick={() => setPreview(false)} />

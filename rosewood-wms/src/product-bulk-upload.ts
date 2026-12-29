@@ -4,18 +4,21 @@ import {
   type FulfilmentMethodKey,
 } from './domain';
 
-export type SupportedBulkProductType = 'rw-general-merchandise' | 'rw-perishable' | 'rw-gift-card';
+export type SupportedBulkProductType = 'rw-general-merchandise' | 'rw-perishable' | 'rw-gift-card' | 'rw-shop';
 
 export type BulkProductRawRow = {
   rowNumber: number;
   productType: string;
   productKey: string;
   sku: string;
+  storeKey: string;
   nameEn: string;
   nameZhCn: string;
   nameZhTw: string;
   slugEn: string;
   descriptionEn: string;
+  descriptionZhCn: string;
+  descriptionZhTw: string;
   categoryKey: string;
   currency: string;
   price: string;
@@ -25,11 +28,25 @@ export type BulkProductRawRow = {
   imageUrl: string;
 };
 
+export type ExistingProductLookupEntry = {
+  id: string;
+  key?: string;
+  variantId?: number;
+  productTypeKey?: string | null;
+  productOrigin?: 'global' | 'property' | null;
+  ownerStoreKey?: string | null;
+};
+
 export type ValidatedBulkProductRow = {
   id: string;
   rowNumber: number;
   valid: boolean;
   errors: string[];
+  operation: 'create' | 'update';
+  existingProductId?: string;
+  existingVariantId?: number;
+  tailorStoreKey: string | null;
+  hasPriceUpdate: boolean;
   productType: SupportedBulkProductType;
   productKey: string;
   sku: string;
@@ -41,6 +58,7 @@ export type ValidatedBulkProductRow = {
   centAmount: number;
   fulfilmentMethods: FulfilmentMethodKey[];
   stockOrQuota: number;
+  hasStockOrQuotaInput: boolean;
   giftCardFormat: 'digital' | 'physical' | null;
   imageUrl?: string;
   productOrigin: 'global' | 'property';
@@ -65,6 +83,9 @@ export const BULK_UPLOAD_COLUMNS = [
   'stockOrQuota',
   'giftCardFormat',
   'imageUrl',
+  'storeKey',
+  'descriptionZhCn',
+  'descriptionZhTw',
 ] as const;
 
 const HEADER_ALIASES: Record<string, (typeof BULK_UPLOAD_COLUMNS)[number]> = {
@@ -73,6 +94,9 @@ const HEADER_ALIASES: Record<string, (typeof BULK_UPLOAD_COLUMNS)[number]> = {
   productkey: 'productKey',
   key: 'productKey',
   sku: 'sku',
+  storekey: 'storeKey',
+  store: 'storeKey',
+  targetstore: 'storeKey',
   nameen: 'nameEn',
   englishname: 'nameEn',
   productname: 'nameEn',
@@ -84,6 +108,8 @@ const HEADER_ALIASES: Record<string, (typeof BULK_UPLOAD_COLUMNS)[number]> = {
   urlslug: 'slugEn',
   descriptionen: 'descriptionEn',
   description: 'descriptionEn',
+  descriptionzhcn: 'descriptionZhCn',
+  descriptionzhtw: 'descriptionZhTw',
   categorykey: 'categoryKey',
   category: 'categoryKey',
   currency: 'currency',
@@ -464,10 +490,9 @@ export async function parseProductUploadBytes(bytes: Uint8Array, fileName: strin
     if (mapped) colMapping.set(idx, mapped);
   });
 
-  for (const requiredCol of ['productType', 'productKey', 'sku', 'nameEn', 'currency', 'price'] as const) {
-    if (![...colMapping.values()].includes(requiredCol)) {
-      throw new Error(`Missing required column "${requiredCol}" in spreadsheet header.`);
-    }
+  const mappedValues = [...colMapping.values()];
+  if (!mappedValues.includes('sku') && !mappedValues.includes('productKey')) {
+    throw new Error('Missing required identifier column "sku" or "productKey" in spreadsheet header.');
   }
 
   const parsed: BulkProductRawRow[] = [];
@@ -479,11 +504,14 @@ export async function parseProductUploadBytes(bytes: Uint8Array, fileName: strin
       productType: '',
       productKey: '',
       sku: '',
+      storeKey: '',
       nameEn: '',
       nameZhCn: '',
       nameZhTw: '',
       slugEn: '',
       descriptionEn: '',
+      descriptionZhCn: '',
+      descriptionZhTw: '',
       categoryKey: '',
       currency: '',
       price: '',
@@ -527,6 +555,9 @@ export function buildRosewoodProductExcelTemplate(operatorStoreKey: string | nul
           '20',
           '',
           '',
+          `rosewood-${storeCode}`,
+          '',
+          '',
         ],
         [
           'rw-perishable',
@@ -542,6 +573,9 @@ export function buildRosewoodProductExcelTemplate(operatorStoreKey: string | nul
           '480.00',
           'ClickAndCollect',
           '10',
+          '',
+          '',
+          `rosewood-${storeCode}`,
           '',
           '',
         ],
@@ -563,6 +597,9 @@ export function buildRosewoodProductExcelTemplate(operatorStoreKey: string | nul
           '15',
           '',
           '',
+          '',
+          '',
+          '',
         ],
         [
           'rw-gift-card',
@@ -579,6 +616,9 @@ export function buildRosewoodProductExcelTemplate(operatorStoreKey: string | nul
           'DigitalDelivery',
           '0',
           'digital',
+          '',
+          '',
+          '',
           '',
         ],
       ];
@@ -639,77 +679,140 @@ export function validateBulkProductRows(
     existingProductKeys: Set<string>;
     existingSkus: Set<string>;
     validCategoryKeys?: Set<string>;
+    mode?: 'create-only' | 'upsert';
+    defaultStoreKey?: string | null;
+    existingByProductKey?: Map<string, ExistingProductLookupEntry>;
+    existingBySku?: Map<string, ExistingProductLookupEntry>;
   }
 ): ValidatedBulkProductRow[] {
   const seenKeys = new Set<string>();
   const seenSkus = new Set<string>();
   const allowedPrefixes = options.operatorStoreKey ? PROPERTY_SKU_PREFIXES[options.operatorStoreKey] || ['PROP-'] : [];
+  const allowUpsert = options.mode === 'upsert';
 
   return rawRows.map(raw => {
     const errors: string[] = [];
-    const ptRaw = raw.productType.trim();
-    const productType: SupportedBulkProductType =
-      ptRaw === 'rw-perishable' || ptRaw === 'rw-gift-card' || ptRaw === 'rw-general-merchandise'
-        ? ptRaw
-        : 'rw-general-merchandise';
-    if (!['rw-general-merchandise', 'rw-perishable', 'rw-gift-card'].includes(ptRaw)) {
-      errors.push(`Unsupported productType "${ptRaw}" (use rw-general-merchandise, rw-perishable, or rw-gift-card).`);
+    const rawKeyInput = raw.productKey.trim();
+    const rawSkuInput = raw.sku.trim();
+
+    const matchedBySku = rawSkuInput ? options.existingBySku?.get(rawSkuInput) : undefined;
+    const matchedByKey = rawKeyInput ? options.existingByProductKey?.get(rawKeyInput) : undefined;
+    const existsInProject =
+      Boolean(matchedBySku || matchedByKey) ||
+      (Boolean(rawKeyInput) && options.existingProductKeys.has(rawKeyInput)) ||
+      (Boolean(rawSkuInput) && options.existingSkus.has(rawSkuInput));
+    const isUpdate = allowUpsert && existsInProject;
+    const matchedExisting = matchedBySku || matchedByKey;
+
+    if (isUpdate && matchedBySku && matchedByKey && matchedBySku.id !== matchedByKey.id) {
+      errors.push(`productKey "${rawKeyInput}" and SKU "${rawSkuInput}" belong to different existing products.`);
     }
 
-    const productKey = raw.productKey.trim();
-    if (!/^[a-z0-9][a-z0-9_-]{2,127}$/.test(productKey)) {
-      errors.push('productKey must be 3–128 lowercase letters, digits, hyphens or underscores.');
-    } else if (seenKeys.has(productKey)) {
-      errors.push(`Duplicate productKey "${productKey}" within spreadsheet.`);
-    } else if (options.existingProductKeys.has(productKey)) {
-      errors.push(`productKey "${productKey}" already exists in the project.`);
+    const ptRaw = raw.productType.trim() || (isUpdate ? matchedExisting?.productTypeKey || 'rw-general-merchandise' : '');
+    const supportedTypes: readonly SupportedBulkProductType[] = isUpdate
+      ? ['rw-general-merchandise', 'rw-perishable', 'rw-gift-card', 'rw-shop']
+      : ['rw-general-merchandise', 'rw-perishable', 'rw-gift-card'];
+    const productType: SupportedBulkProductType = (supportedTypes as readonly string[]).includes(ptRaw)
+      ? (ptRaw as SupportedBulkProductType)
+      : 'rw-general-merchandise';
+    if (!(supportedTypes as readonly string[]).includes(ptRaw)) {
+      errors.push(`Unsupported productType "${raw.productType.trim()}" (use rw-general-merchandise, rw-perishable, or rw-gift-card).`);
+    }
+
+    const productKey = rawKeyInput || (isUpdate && matchedExisting?.key ? matchedExisting.key : '');
+    if (!isUpdate || productKey) {
+      if (!/^[a-z0-9][a-z0-9_-]{2,127}$/.test(productKey)) {
+        errors.push('productKey must be 3–128 lowercase letters, digits, hyphens or underscores.');
+      } else if (seenKeys.has(productKey) && !isUpdate) {
+        errors.push(`Duplicate productKey "${productKey}" within spreadsheet.`);
+      } else if (!allowUpsert && options.existingProductKeys.has(productKey)) {
+        errors.push(`productKey "${productKey}" already exists in the project.`);
+      }
     }
     if (productKey) seenKeys.add(productKey);
 
-    const sku = raw.sku.trim();
+    const sku = rawSkuInput;
     if (!/^[A-Za-z0-9][A-Za-z0-9_-]{2,127}$/.test(sku)) {
       errors.push('sku must be 3–128 alphanumeric, hyphen or underscore characters.');
     } else if (seenSkus.has(sku)) {
       errors.push(`Duplicate SKU "${sku}" within spreadsheet.`);
-    } else if (options.existingSkus.has(sku)) {
+    } else if (!allowUpsert && options.existingSkus.has(sku)) {
       errors.push(`SKU "${sku}" already exists in the project.`);
     }
     if (sku) seenSkus.add(sku);
 
+    const rawStoreKey = (raw.storeKey || '').trim() || (options.defaultStoreKey || '').trim();
+    if (rawStoreKey && !/^rosewood-[a-z0-9_-]{1,64}$/.test(rawStoreKey)) {
+      errors.push(`Invalid storeKey "${rawStoreKey}" (expected rosewood-hk, rosewood-munich, or rosewood-global).`);
+    }
+    const tailorStoreKey =
+      rawStoreKey && /^rosewood-[a-z0-9_-]{1,64}$/.test(rawStoreKey)
+        ? rawStoreKey
+        : isUpdate && options.operatorStoreKey && matchedExisting?.productOrigin !== 'property'
+          ? options.operatorStoreKey
+          : null;
+
     if (options.operatorStoreKey) {
-      if (!allowedPrefixes.some(p => sku.startsWith(p))) {
-        errors.push(`Property Admin for ${options.operatorStoreKey} must use SKU prefix ${allowedPrefixes[0]}.`);
+      if (tailorStoreKey && tailorStoreKey !== options.operatorStoreKey) {
+        errors.push(`Property Admin for ${options.operatorStoreKey} cannot modify Store "${tailorStoreKey}".`);
+      }
+      if (!isUpdate) {
+        if (!allowedPrefixes.some(p => sku.startsWith(p))) {
+          errors.push(`Property Admin for ${options.operatorStoreKey} must use SKU prefix ${allowedPrefixes[0]}.`);
+        }
+      } else if (matchedExisting?.productOrigin === 'property' && matchedExisting.ownerStoreKey && matchedExisting.ownerStoreKey !== options.operatorStoreKey) {
+        errors.push(`SKU "${sku}" belongs to ${matchedExisting.ownerStoreKey} and cannot be modified by ${options.operatorStoreKey}.`);
       }
     } else if (options.isGlobalAdmin) {
-      if (/^PROP-/i.test(sku)) {
+      if (!isUpdate && /^PROP-/i.test(sku)) {
         errors.push('Global Admin bulk upload creates shared global products; PROP-* SKUs belong to property admins.');
+      } else if (isUpdate && matchedExisting?.productOrigin === 'property') {
+        errors.push(`Property-exclusive SKU "${sku}" is maintained by ${matchedExisting.ownerStoreKey || 'its owning property admin'}.`);
       }
     } else {
-      errors.push('Current operator role is not authorized to bulk-create products.');
+      errors.push('Current operator role is not authorized to bulk-create or update products.');
     }
 
     const nameEn = raw.nameEn.trim();
-    if (!nameEn) errors.push('nameEn (English Product Name) is required.');
+    if (!isUpdate && !nameEn) errors.push('nameEn (English Product Name) is required.');
     const name: Record<string, string> = {...(nameEn && {en: nameEn})};
     if (raw.nameZhCn.trim()) name['zh-CN'] = raw.nameZhCn.trim();
     if (raw.nameZhTw.trim()) name['zh-TW'] = raw.nameZhTw.trim();
 
-    const slugCandidate = (raw.slugEn.trim() || productKey).toLowerCase().replace(/_/g, '-');
-    if (!/^[a-z0-9][a-z0-9-]{1,127}$/.test(slugCandidate)) {
+    const description: Record<string, string> = {};
+    if (raw.descriptionEn.trim()) description.en = raw.descriptionEn.trim();
+    if (raw.descriptionZhCn.trim()) description['zh-CN'] = raw.descriptionZhCn.trim();
+    if (raw.descriptionZhTw.trim()) description['zh-TW'] = raw.descriptionZhTw.trim();
+
+    const slugCandidate = (raw.slugEn.trim() || productKey || sku.toLowerCase()).toLowerCase().replace(/_/g, '-');
+    if (!isUpdate && !/^[a-z0-9][a-z0-9-]{1,127}$/.test(slugCandidate)) {
       errors.push('slugEn must contain only lowercase letters, digits and hyphens.');
     }
 
-    const currency = raw.currency.trim().toUpperCase();
-    if (!['USD', 'HKD', 'EUR'].includes(currency)) {
-      errors.push(`Unsupported currency "${currency}" (use USD, HKD, or EUR).`);
+    const currencyRaw = raw.currency.trim().toUpperCase();
+    const priceRaw = raw.price.trim();
+    const hasPriceUpdate = Boolean(currencyRaw || priceRaw);
+    let currency = currencyRaw || 'USD';
+    let centAmount = 0;
+    if (!isUpdate || hasPriceUpdate) {
+      if (!['USD', 'HKD', 'EUR', 'GBP'].includes(currencyRaw)) {
+        errors.push(`Unsupported currency "${currencyRaw}" (use USD, HKD, EUR, or GBP).`);
+      }
+      if (!/^\d+(?:\.\d{1,2})?$/.test(priceRaw)) {
+        errors.push(`Invalid price "${raw.price}" (use non-negative decimal such as 680.00).`);
+      } else {
+        const [whole, frac = ''] = priceRaw.split('.');
+        centAmount = Number(whole) * 100 + Number(frac.padEnd(2, '0'));
+      }
+      if (isUpdate && options.operatorStoreKey && matchedExisting?.productOrigin !== 'property') {
+        errors.push(
+          `Property Admin cannot alter commercial pricing on shared global SKU "${sku}"; leave currency/price blank to update ${options.operatorStoreKey} Store Tailoring only, or run as Global Admin.`
+        );
+      }
     }
 
-    let centAmount = 0;
-    if (!/^\d+(?:\.\d{1,2})?$/.test(raw.price.trim())) {
-      errors.push(`Invalid price "${raw.price}" (use non-negative decimal such as 680.00).`);
-    } else {
-      const [whole, frac = ''] = raw.price.trim().split('.');
-      centAmount = Number(whole) * 100 + Number(frac.padEnd(2, '0'));
+    if (isUpdate && !hasPriceUpdate && Object.keys(name).length === 0 && Object.keys(description).length === 0 && !raw.stockOrQuota.trim()) {
+      errors.push('Update row must specify at least one localized name, description, price, or stock/quota value.');
     }
 
     const giftFormatRaw = raw.giftCardFormat.trim().toLowerCase();
@@ -744,6 +847,7 @@ export function validateBulkProductRows(
       errors.push('fulfilmentMethods contains unsupported values (allowed: HomeDelivery, ClickAndCollect, DigitalDelivery).');
     }
 
+    const hasStockOrQuotaInput = raw.stockOrQuota.trim().length > 0;
     const stockStr = raw.stockOrQuota.trim() || '0';
     let stockOrQuota = 0;
     if (!/^\d+$/.test(stockStr) || Number(stockStr) > 100000) {
@@ -762,8 +866,27 @@ export function validateBulkProductRows(
       errors.push('imageUrl must be a valid https:// URL.');
     }
 
-    const productOrigin: 'global' | 'property' = options.operatorStoreKey ? 'property' : 'global';
-    const targetSelectionKey = options.operatorStoreKey ? `${options.operatorStoreKey}-local` : 'rosewood-global-catalog';
+    const productOrigin: 'global' | 'property' =
+      isUpdate && matchedExisting?.productOrigin
+        ? matchedExisting.productOrigin
+        : options.operatorStoreKey
+          ? 'property'
+          : 'global';
+    const ownerStoreKey =
+      isUpdate && matchedExisting?.productOrigin === 'property'
+        ? matchedExisting.ownerStoreKey || options.operatorStoreKey
+        : isUpdate
+          ? null
+          : options.operatorStoreKey;
+    const targetSelectionKey = isUpdate
+      ? tailorStoreKey && productOrigin !== 'property'
+        ? `${tailorStoreKey}-curated`
+        : ownerStoreKey
+          ? `${ownerStoreKey}-local`
+          : 'rosewood-global-catalog'
+      : options.operatorStoreKey
+        ? `${options.operatorStoreKey}-local`
+        : 'rosewood-global-catalog';
     const taxCategoryKey = productType === 'rw-gift-card' ? 'rw-zero-tax' : 'rw-standard-tax';
 
     return {
@@ -771,21 +894,27 @@ export function validateBulkProductRows(
       rowNumber: raw.rowNumber,
       valid: errors.length === 0,
       errors,
+      operation: isUpdate ? 'update' : 'create',
+      ...(matchedExisting?.id ? {existingProductId: matchedExisting.id} : {}),
+      ...(matchedExisting?.variantId ? {existingVariantId: matchedExisting.variantId} : {}),
+      tailorStoreKey,
+      hasPriceUpdate: !isUpdate || hasPriceUpdate,
       productType,
       productKey,
       sku,
       name,
       slugEn: slugCandidate,
-      ...(raw.descriptionEn.trim() && {description: {en: raw.descriptionEn.trim()}}),
+      ...(Object.keys(description).length > 0 && {description}),
       ...(categoryKey && {categoryKey}),
       currency,
       centAmount,
       fulfilmentMethods,
       stockOrQuota,
+      hasStockOrQuotaInput,
       giftCardFormat,
       ...(imageUrl && {imageUrl}),
       productOrigin,
-      ownerStoreKey: options.operatorStoreKey,
+      ownerStoreKey,
       targetSelectionKey,
       taxCategoryKey,
     };

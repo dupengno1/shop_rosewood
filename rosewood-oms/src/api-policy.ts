@@ -33,6 +33,25 @@ function validHotelSelectionMutation(payload:unknown):boolean {
   });
 }
 
+function validProductTailoringPayload(payload:unknown,isCreate:boolean):boolean {
+  if(!payload||typeof payload!=='object'||Array.isArray(payload))return false;
+  const body=payload as Record<string,unknown>;
+  if(isCreate){
+    const allowed=new Set(['key','product','name','description','slug','publish']);
+    if(Object.keys(body).some(k=>!allowed.has(k)))return false;
+    const prod=body.product as {typeId?:unknown;id?:unknown;key?:unknown}|undefined;
+    if(!prod||typeof prod!=='object'||prod.typeId!=='product')return false;
+    return (typeof prod.id==='string'&&uuid.test(prod.id))||(typeof prod.key==='string'&&/^[A-Za-z0-9_-]{2,256}$/.test(prod.key));
+  }
+  if(!Number.isSafeInteger(body.version)||Number(body.version)<1||!Array.isArray(body.actions)||!body.actions.length||body.actions.length>20)return false;
+  const allowedActions=new Set(['setName','setDescription','setSlug','publish','unpublish']);
+  return body.actions.every(item=>{
+    if(!item||typeof item!=='object'||Array.isArray(item))return false;
+    const action=(item as Record<string,unknown>).action;
+    return typeof action==='string'&&allowedActions.has(action);
+  });
+}
+
 // Only application-owned document containers may use the generic JSON store.
 // The Merchant Center gateway remains responsible for server-side authorization.
 export function validateCommerceRequest(path:string,payload?:unknown):void {
@@ -42,6 +61,10 @@ export function validateCommerceRequest(path:string,payload?:unknown):void {
   try{decoded=decodeURIComponent(pathname);}catch{throw new Error('Invalid commerce path.');}
   if(decoded.split('/').some(part=>part==='.'||part==='..')||decoded.includes('\\'))throw new Error('Invalid commerce path.');
   if(/^(products|orders|inventory)(\/|$)/.test(pathname))return;
+  if(/^product-tailoring$/.test(pathname)&&payload===undefined)return;
+  if(/^product-tailoring\/[0-9a-f-]{36}$/i.test(pathname)&&(payload===undefined||validProductTailoringPayload(payload,false)))return;
+  if(/^in-store\/key=rosewood-[a-z0-9_-]{1,64}\/product-tailoring$/.test(pathname)&&(payload===undefined||validProductTailoringPayload(payload,true)))return;
+  if(/^in-store\/key=rosewood-[a-z0-9_-]{1,64}\/products\/([0-9a-f-]{36}|key=[A-Za-z0-9_-]{2,256})\/product-tailoring$/i.test(pathname)&&(payload===undefined||validProductTailoringPayload(payload,false)))return;
   if(/^in-store\/key=[A-Za-z0-9_-]{1,256}\/orders(\/|$)/.test(pathname)&&payload===undefined)return;
   if(/^stores(\/|$)/.test(pathname)&&payload===undefined)return;
   if(/^channels(\/|$)/.test(pathname)&&payload===undefined)return;

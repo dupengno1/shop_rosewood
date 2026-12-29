@@ -6,10 +6,28 @@ export type HostEntity = {
   id?: string;
   variantId?: number;
   inventoryId?: string;
+  storeKey?: string;
   nativeUrl?: string;
 };
 
 export type LocalizedString = Record<string, string>;
+export type ProductTailoringSide = {
+  name?: LocalizedString;
+  description?: LocalizedString;
+  slug?: LocalizedString;
+  [key: string]: unknown;
+};
+export type ProductTailoringResource = {
+  id: string;
+  version: number;
+  store?: { key?: string; typeId?: string };
+  product?: { id?: string; typeId?: string };
+  published?: boolean;
+  hasStagedChanges?: boolean;
+  current?: ProductTailoringSide;
+  staged?: ProductTailoringSide;
+  [key: string]: unknown;
+};
 export type ProductVariant = {
   id?: number;
   sku?: string;
@@ -179,6 +197,7 @@ export type ProductEditCapabilities = {
   curatedSelectionKey: string | null;
   localSelectionKey: string | null;
   canEditMasterAndFulfilment: boolean;
+  canEditStoreTailoring: boolean;
   canEditPrices: boolean;
   canEditB2bPrices: boolean;
   canPublish: boolean;
@@ -208,6 +227,7 @@ export function resolveProductEditPermissions(
         curatedSelectionKey,
         localSelectionKey,
         canEditMasterAndFulfilment: grants.canManage,
+        canEditStoreTailoring: Boolean(operatorStoreKey && grants.canManage),
         canEditPrices: grants.canEditPrices || grants.canManage,
         canEditB2bPrices: false,
         canPublish: grants.canPublish || grants.canManage,
@@ -223,6 +243,7 @@ export function resolveProductEditPermissions(
         curatedSelectionKey,
         localSelectionKey,
         canEditMasterAndFulfilment: false,
+        canEditStoreTailoring: false,
         canEditPrices: false,
         canEditB2bPrices: false,
         canPublish: false,
@@ -237,12 +258,13 @@ export function resolveProductEditPermissions(
       curatedSelectionKey,
       localSelectionKey,
       canEditMasterAndFulfilment: false,
+      canEditStoreTailoring: Boolean(operatorStoreKey && grants.canManage),
       canEditPrices: false,
       canEditB2bPrices: false,
       canPublish: false,
       canEditPerishableQuota: false,
       canToggleCuratedAssortment: grants.canManage && Boolean(product.masterData?.published),
-      governanceBanner: `${policy?.roleLabel || 'Property Admin'} — Read-only governance mode: Global product details, fulfilment methods, commercial prices, promotions, and publication are centrally managed and read-only. You may include or remove this SKU in your property's curated selection below.`,
+      governanceBanner: `${policy?.roleLabel || 'Property Admin'} — Read-only governance mode: Global product details, fulfilment methods, commercial prices, promotions, and publication are centrally managed and read-only. You may include or remove this SKU in your property's curated selection or manage Store-specific localized copy below.`,
     };
   }
 
@@ -254,6 +276,7 @@ export function resolveProductEditPermissions(
       curatedSelectionKey: null,
       localSelectionKey: null,
       canEditMasterAndFulfilment: false,
+      canEditStoreTailoring: false,
       canEditPrices: false,
       canEditB2bPrices: false,
       canPublish: false,
@@ -269,12 +292,105 @@ export function resolveProductEditPermissions(
     curatedSelectionKey: null,
     localSelectionKey: null,
     canEditMasterAndFulfilment: grants.canManage,
+    canEditStoreTailoring: grants.canManage,
     canEditPrices: grants.canEditPrices || grants.canManage,
     canEditB2bPrices: grants.canEditPrices || grants.canManage,
     canPublish: grants.canPublish || grants.canManage,
     canEditPerishableQuota: false,
     canToggleCuratedAssortment: false,
     governanceBanner: null,
+  };
+}
+
+export const STORE_TAILORING_LOCALES = ['en', 'en-US', 'zh-CN', 'zh-TW'] as const;
+export type StoreTailoringLocale = (typeof STORE_TAILORING_LOCALES)[number];
+
+export type MergedStoreTailoringDraft = {
+  name: LocalizedString;
+  description: LocalizedString;
+  nameSources: Record<string, 'store-tailored' | 'copied-from-global'>;
+  descriptionSources: Record<string, 'store-tailored' | 'copied-from-global'>;
+  hasUnfilledNativeStoreFields: boolean;
+  tailoringExists: boolean;
+  tailoringPublished: boolean;
+  tailoringHasStagedChanges: boolean;
+  tailoringNeedsPublish: boolean;
+  diffs: ProductDifference[];
+};
+
+export function mergeGlobalAndStoreTailoringDraft(
+  product: ProductResource,
+  tailoring?: ProductTailoringResource | null,
+): MergedStoreTailoringDraft {
+  const globalSource = product.masterData?.staged || product.masterData?.current || {};
+  const globalName = globalSource.name || {};
+  const globalDesc = (globalSource.description as LocalizedString | undefined) || {};
+  const globalFallbackName = localized(globalName, 'en');
+  const globalFallbackDesc = localized(globalDesc, 'en');
+
+  const stagedTailoring = tailoring?.staged || {};
+  const currentTailoring = tailoring?.current || {};
+  const tailoredName = stagedTailoring.name || {};
+  const tailoredDesc = stagedTailoring.description || {};
+
+  const locales = [...new Set([...STORE_TAILORING_LOCALES, ...Object.keys(globalName), ...Object.keys(globalDesc), ...Object.keys(tailoredName), ...Object.keys(tailoredDesc)])];
+  const name: LocalizedString = {};
+  const description: LocalizedString = {};
+  const nameSources: Record<string, 'store-tailored' | 'copied-from-global'> = {};
+  const descriptionSources: Record<string, 'store-tailored' | 'copied-from-global'> = {};
+  let hasUnfilledNativeStoreFields = !tailoring;
+
+  for (const loc of locales) {
+    const storeNameVal = typeof tailoredName[loc] === 'string' ? tailoredName[loc].trim() : '';
+    const globalNameVal = (typeof globalName[loc] === 'string' && globalName[loc].trim()) || globalFallbackName;
+    if (storeNameVal) {
+      name[loc] = storeNameVal;
+      nameSources[loc] = 'store-tailored';
+    } else if (globalNameVal) {
+      name[loc] = globalNameVal;
+      nameSources[loc] = 'copied-from-global';
+      if (STORE_TAILORING_LOCALES.includes(loc as StoreTailoringLocale)) hasUnfilledNativeStoreFields = true;
+    }
+
+    const storeDescVal = typeof tailoredDesc[loc] === 'string' ? tailoredDesc[loc].trim() : '';
+    const globalDescVal = (typeof globalDesc[loc] === 'string' && globalDesc[loc].trim()) || globalFallbackDesc;
+    if (storeDescVal) {
+      description[loc] = storeDescVal;
+      descriptionSources[loc] = 'store-tailored';
+    } else if (globalDescVal) {
+      description[loc] = globalDescVal;
+      descriptionSources[loc] = 'copied-from-global';
+      if (loc === 'en' && globalDescVal) hasUnfilledNativeStoreFields = true;
+    }
+  }
+
+  const diffs: ProductDifference[] = [];
+  if (tailoring) {
+    for (const field of ['name', 'description', 'slug'] as const) {
+      const before = display(currentTailoring[field]);
+      const after = display(stagedTailoring[field]);
+      if (before !== after) {
+        diffs.push({ field: `storeTailoring.${field}`, current: before, staged: after });
+      }
+    }
+  }
+
+  const tailoringExists = Boolean(tailoring?.id);
+  const tailoringPublished = Boolean(tailoring?.published);
+  const tailoringHasStagedChanges = Boolean(tailoring?.hasStagedChanges);
+  const tailoringNeedsPublish = tailoringExists && (!tailoringPublished || tailoringHasStagedChanges);
+
+  return {
+    name,
+    description,
+    nameSources,
+    descriptionSources,
+    hasUnfilledNativeStoreFields,
+    tailoringExists,
+    tailoringPublished,
+    tailoringHasStagedChanges,
+    tailoringNeedsPublish,
+    diffs,
   };
 }
 
@@ -290,7 +406,14 @@ export function parseHostUrl(hostUrl: string, expectedProjectKey: string): HostE
       return { kind: 'order', id: parts[2], nativeUrl: url.href };
     }
     if (parts[1] !== 'products') return { kind: 'unsupported' };
-    const result: HostEntity = { kind: 'product', id: parts[2], nativeUrl: url.href };
+    const rawStoreKey = (url.searchParams.get('storeKey') || '').trim();
+    const validStoreKey = rawStoreKey && /^[a-z0-9][a-z0-9_-]{1,255}$/i.test(rawStoreKey) ? rawStoreKey : undefined;
+    const result: HostEntity = {
+      kind: 'product',
+      id: parts[2],
+      ...(validStoreKey ? { storeKey: validStoreKey } : {}),
+      nativeUrl: url.href,
+    };
     if (parts[3] === 'variants' && parts[4] !== undefined) {
       if (!/^\d+$/.test(parts[4])) return { kind: 'unsupported' };
       const variantId = Number(parts[4]);

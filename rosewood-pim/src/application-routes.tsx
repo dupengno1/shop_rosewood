@@ -89,7 +89,15 @@ function orderAmount(price?: OrderListRow['totalPrice']): string {
   }
 }
 
-function ResourceList({module, onSelect}: {module: ApplicationModule; onSelect: (value: string) => void}) {
+function ResourceList({
+  module,
+  onSelect,
+  onCreateOrder,
+}: {
+  module: ApplicationModule;
+  onSelect: (value: string) => void;
+  onCreateOrder?: () => void;
+}) {
   const api = useCommerceApi();
   const location = useLocation();
   const history = useHistory();
@@ -200,7 +208,14 @@ function ResourceList({module, onSelect}: {module: ApplicationModule; onSelect: 
     <Section
       title={sectionTitle}
       subtitle={`Native commercetools records, newest first · up to ${PAGE_SIZE} records per page`}
-      actions={<SecondaryButton label="Refresh List" isDisabled={loading} onClick={() => setReload(value => value + 1)} />}
+      actions={
+        <Spacings.Inline>
+          {module === 'oms' && onCreateOrder && (
+            <PrimaryButton label="Create Order (Search & Filter)" onClick={onCreateOrder} />
+          )}
+          <SecondaryButton label="Refresh List" isDisabled={loading} onClick={() => setReload(value => value + 1)} />
+        </Spacings.Inline>
+      }
     >
       <form
         onSubmit={event => {
@@ -250,7 +265,7 @@ function ResourceList({module, onSelect}: {module: ApplicationModule; onSelect: 
         {module === 'pim'
           ? 'Quality checks apply to this page. Open a product to review all changes.'
           : module === 'oms'
-            ? 'Customer type, source store and fulfilment details come from the native order. Open an order to review customer information.'
+            ? 'Customer type, source store and fulfilment details come from the native order. Use Create Order (Search & Filter) above to search by Product Name, filter by Category / Product Type, and auto-split Delivery Orders.'
             : 'Each row is one SKU / Supply Channel inventory entry.'}
       </Text.Detail>
       {loading ? (
@@ -569,7 +584,18 @@ function ApplicationWorkspace({
             }}
           />
         ) : (
-          <ResourceList module={module} onSelect={select} />
+          <ResourceList
+            module={module}
+            onSelect={select}
+            {...(module === 'oms'
+              ? {
+                  onCreateOrder: () => {
+                    const next = omsViewHashState(location, 'create');
+                    history.push(hashLocation(location.pathname, next));
+                  },
+                }
+              : {})}
+          />
         )}
       </Spacings.Stack>
     );
